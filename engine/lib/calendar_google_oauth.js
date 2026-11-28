@@ -143,7 +143,7 @@ function createGoogleOAuthFlowManager({
 
     const oauthError = String(url.searchParams.get('error') || '');
     if (oauthError) {
-      const description = String(url.searchParams.get('error_description') || oauthError);
+      const description = calendarAuth.oauthErrorCode(oauthError) || 'Google a refusé la connexion OAuth2';
       const cancelled = oauthError === 'access_denied';
       finish(flow, cancelled ? 'cancelled' : 'error', { error: description });
       sendHtml(res, cancelled ? 200 : 400, 'LibraMail', cancelled

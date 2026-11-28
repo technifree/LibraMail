@@ -1,12 +1,18 @@
 'use strict';
 
 const calendarAuth = require('./calendar_auth');
+const { readBoundedJson } = require('./http_bounded_json');
 
 const GOOGLE = calendarAuth.providerFor('google');
 const API_BASE = GOOGLE.apiBase;
 const DEFAULT_TIMEOUT_MS = 30000;
 const CALENDAR_PAGE_SIZE = 250;
 const EVENT_PAGE_SIZE = 2500;
+const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+const MAX_PAGES = 128;
+const MAX_CALENDARS = 10000;
+const MAX_EVENTS = 100000;
+const SAFE_ERROR_REASONS = new Set(['authError', 'fullSyncRequired', 'updatedMinTooLongAgo', 'notFound', 'forbidden', 'conditionNotMet', 'rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded', 'backendError']);
 const WRITABLE_ROLES = new Set(['writerWithoutPrivateAccess', 'writer', 'owner']);
 const READABLE_ROLES = new Set(['reader', 'writerWithoutPrivateAccess', 'writer', 'owner']);
 
@@ -40,7 +46,7 @@ function cleanAccessToken(value) {
 
 function safePathSegment(value, label = 'identifiant') {
   const text = String(value || '').trim();
-  if (!text || text.length > 2000 || /[\r\n]/.test(text)) {
+  if (!text || text === '.' || text === '..' || text.length > 2000 || /[\r\n\0]/.test(text)) {
     throw new Error(`${label} Google Calendar invalide`);
   }
   return encodeURIComponent(text);
@@ -62,9 +68,11 @@ function appendQuery(url, query = {}) {
 function googleErrorFromResponse(response, payload) {
   const status = Number(response?.status) || 0;
   const error = payload?.error || {};
-  const reason = cleanText(error?.errors?.[0]?.reason || error?.status || '', 120);
-  const message = cleanText(error?.message || `Google Calendar : HTTP ${status}`);
-  return new GoogleCalendarApiError(message, { status, reason, payload });
+  const candidate = error?.errors?.[0]?.reason || error?.status;
+  const reason = SAFE_ERROR_REASONS.has(candidate) ? candidate : '';
+  // Remote descriptions/payloads can contain private event data or tokens.
+  const message = `Google Calendar : HTTP ${status}${reason ? ` (${reason})` : ''}`;
+  return new GoogleCalendarApiError(message, { status, reason });
 }
 
 function normalizeCalendarListEntry(entry = {}) {
@@ -206,33 +214,34 @@ function createGoogleCalendarClient({
     if (body !== undefined) headers['content-type'] = 'application/json; charset=utf-8';
     if (etag) headers['if-match'] = String(etag).slice(0, 2000);
 
-    let response;
     try {
-      response = await fetchImpl(url.toString(), {
+      const response = await fetchImpl(url.toString(), {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         redirect: 'error',
         signal: controller.signal,
       });
+      if (response.status === 204) return null;
+      let payload;
+      try { payload = await readBoundedJson(response, MAX_RESPONSE_BYTES); }
+      catch (error) {
+        if (controller.signal.aborted) throw error;
+        if (error?.message === 'RESPONSE_TOO_LARGE') throw new GoogleCalendarApiError('Réponse Google Calendar trop volumineuse', { reason: 'responseTooLarge' });
+        if (!response.ok) throw googleErrorFromResponse(response, null);
+        throw new GoogleCalendarApiError('Réponse JSON Google Calendar invalide', { status: response.status });
+      }
+      if (!response.ok) throw googleErrorFromResponse(response, payload);
+      return payload;
     } catch (error) {
-      if (error?.name === 'AbortError') {
+      if (controller.signal.aborted || error?.name === 'AbortError') {
         throw new GoogleCalendarApiError('Google Calendar : délai d’attente dépassé', { reason: 'timeout' });
       }
-      throw new GoogleCalendarApiError(cleanText(error?.message || error, 800), { reason: 'network' });
+      if (error instanceof GoogleCalendarApiError) throw error;
+      throw new GoogleCalendarApiError('Google Calendar : erreur réseau', { reason: 'network' });
     } finally {
       clearTimeout(timer);
     }
-
-    if (response.status === 204) return null;
-    let payload = null;
-    try { payload = await response.json(); }
-    catch {
-      if (!response.ok) throw googleErrorFromResponse(response, null);
-      throw new GoogleCalendarApiError('Réponse JSON Google Calendar invalide', { status: response.status });
-    }
-    if (!response.ok) throw googleErrorFromResponse(response, payload);
-    return payload;
   }
 
   async function request(method, path, options = {}) {
@@ -252,7 +261,7 @@ function createGoogleCalendarClient({
     let nextSyncToken = '';
     const seenPages = new Set();
     do {
-      if (seenPages.has(pageToken)) throw new GoogleCalendarApiError('Pagination Google Calendar invalide');
+      if (seenPages.has(pageToken) || seenPages.size >= MAX_PAGES) throw new GoogleCalendarApiError('Pagination Google Calendar invalide ou trop volumineuse');
       seenPages.add(pageToken);
       const payload = await request('GET', '/users/me/calendarList', {
         query: {
@@ -261,7 +270,7 @@ function createGoogleCalendarClient({
           pageToken,
         },
       });
-      if (!Array.isArray(payload?.items)) throw new GoogleCalendarApiError('Liste Google Calendar invalide');
+      if (!Array.isArray(payload?.items) || items.length + payload.items.length > MAX_CALENDARS) throw new GoogleCalendarApiError('Liste Google Calendar invalide ou trop volumineuse');
       for (const entry of payload.items) {
         const normalized = entry && normalizeCalendarListEntry(entry);
         if (!normalized || (!normalized.deleted && !['freeBusyReader', ...READABLE_ROLES].includes(normalized.accessRole))) throw new GoogleCalendarApiError('Calendrier Google invalide');
@@ -292,7 +301,7 @@ function createGoogleCalendarClient({
     let timeZone = '';
     const seenPages = new Set();
     do {
-      if (seenPages.has(pageToken)) throw new GoogleCalendarApiError('Pagination Google Calendar invalide');
+      if (seenPages.has(pageToken) || seenPages.size >= MAX_PAGES) throw new GoogleCalendarApiError('Pagination Google Calendar invalide ou trop volumineuse');
       seenPages.add(pageToken);
       const query = {
         maxResults: EVENT_PAGE_SIZE,
@@ -306,7 +315,7 @@ function createGoogleCalendarClient({
         if (timeMax) query.timeMax = String(timeMax);
       }
       const payload = await request('GET', `/calendars/${calendarPath}/events`, { query });
-      if (!Array.isArray(payload?.items)) throw new GoogleCalendarApiError('Liste de rendez-vous Google invalide');
+      if (!Array.isArray(payload?.items) || items.length + payload.items.length > MAX_EVENTS) throw new GoogleCalendarApiError('Liste de rendez-vous Google invalide ou trop volumineuse');
       for (const entry of payload.items) {
         const normalized = entry && normalizeGoogleEvent(entry);
         if (!normalized) throw new GoogleCalendarApiError('Rendez-vous Google non interprétable');

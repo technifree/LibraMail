@@ -63,13 +63,18 @@ function updateCrc(crc, chunk) {
 }
 
 class CrcTransform extends Transform {
-  constructor() {
+  constructor(maxBytes = null) {
     super();
     this.crc = UINT32_MAX;
     this.bytes = 0n;
+    this.maxBytes = maxBytes;
   }
 
   _transform(chunk, encoding, callback) {
+    if (this.maxBytes !== null && this.bytes + BigInt(chunk.length) > this.maxBytes) {
+      callback(new Error('Taille décompressée supérieure à celle déclarée dans le ZIP'));
+      return;
+    }
     this.crc = updateCrc(this.crc, chunk);
     this.bytes += BigInt(chunk.length);
     callback(null, chunk);
@@ -477,13 +482,13 @@ async function entryDataOffset(zipPath, entry) {
 async function extractEntry(zipPath, entry, targetPath) {
   await fsp.mkdir(path.dirname(targetPath), { recursive: true });
   if (entry.uncompressedSize === 0n) {
-    await fsp.writeFile(targetPath, Buffer.alloc(0), { mode: 0o600 });
     if (entry.crc !== 0) throw new Error(`Somme de contrôle invalide pour ${entry.name}`);
+    await fsp.writeFile(targetPath, Buffer.alloc(0), { mode: 0o600 });
     return;
   }
   const dataOffset = await entryDataOffset(zipPath, entry);
   const end = dataOffset + entry.compressedSize - 1n;
-  const verifier = new CrcTransform();
+  const verifier = new CrcTransform(entry.uncompressedSize);
   const input = fs.createReadStream(zipPath, {
     start: safeNumber(dataOffset, 'Position ZIP'),
     end: safeNumber(end, 'Position ZIP'),
@@ -491,10 +496,14 @@ async function extractEntry(zipPath, entry, targetPath) {
   const streams = [input];
   if (entry.method === 8) streams.push(zlib.createInflateRaw());
   streams.push(verifier, fs.createWriteStream(targetPath, { flags: 'w', mode: 0o600 }));
-  await pipeline(...streams);
-  if (verifier.bytes !== entry.uncompressedSize || verifier.digest() !== entry.crc) {
+  try {
+    await pipeline(...streams);
+    if (verifier.bytes !== entry.uncompressedSize || verifier.digest() !== entry.crc) {
+      throw new Error(`Contrôle d’intégrité échoué pour ${entry.name}`);
+    }
+  } catch (error) {
     await fsp.rm(targetPath, { force: true }).catch(() => {});
-    throw new Error(`Contrôle d’intégrité échoué pour ${entry.name}`);
+    throw error;
   }
 }
 

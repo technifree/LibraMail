@@ -237,3 +237,11 @@ Chaque événement doit posséder une origine explicite (`local`, `google`, `mic
 - Google : désactivation de « Tout synchroniser » sans connexion active ; aucune annonce de succès pour une liste de résultats vide. Aucun changement CSS.
 - Les agendas Google absents sont toujours retirés lors de la découverte complète historique (et préservés en redécouverte manuelle). Le choix de politique de conservation reste à vérifier en qualification, notamment les métadonnées locales. Pas de changement automatique de politique de conservation des données.
 - À qualifier : sauvegarde/restauration sur ancienne base et sur machine sans trousseau d'origine ; courses des autres mutations de messagerie/maintenance ; renouvellement réel Google, tests multiplateformes et charge. Les tests simulés ne constituent ni un audit exhaustif ni une qualification réelle des serveurs.
+
+### Phase G2 — Durcissement ciblé des entrées distantes et des sauvegardes
+
+- Google Calendar et OAuth2 : conserver le délai HTTP jusqu'à la fin de la lecture du corps ; borner les réponses JSON décompressées (32 Mio par réponse Calendar, 256 Kio par échange OAuth2). Limiter les listes à 128 pages, 10 000 calendriers ou 100 000 événements ; un dépassement provoque une erreur et non une synchronisation partielle annoncée comme complète.
+- Refuser les segments d'identifiant `.` et `..` avant construction des URL Google ; ne plus conserver les corps d'erreur Google ni diffuser les descriptions d'erreur OAuth2 brutes. Conserver les codes d'erreur connus utiles aux diagnostics et à la reprise.
+- ZIP : vérifier la taille décompressée déclarée pendant l'écriture (avant transmission du bloc excédentaire), nettoyer le fichier partiel en cas d'erreur et conserver la vérification CRC finale. Les sauvegardes valides ne changent pas de format.
+- Tests : flux HTTP bloqué après réception des en-têtes, réponse trop volumineuse, pagination sans fin, confidentialité des diagnostics, extraction ZIP valide et archive à taille déclarée falsifiée. Aucun changement de schéma, CSS ou dépendance.
+- La revue ne couvre pas exhaustivement tous les appels réseau, toutes les mutations historiques ou la chaîne binaire. L'export G1 ne contient pas `engine/package-lock.json` : audit des dépendances installées et qualification des sauvegardes natives/migration encore requis avant publication.
