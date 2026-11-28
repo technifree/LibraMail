@@ -229,3 +229,11 @@ Chaque événement doit posséder une origine explicite (`local`, `google`, `mic
 - Le mot de passe guidé est effacé en cas de changement d’adresse ou de configuration des serveurs ; les mots de passe sont masqués et effacés à la fermeture du dialogue.
 - Sélection manuelle Microsoft pour les domaines professionnels, avec SMTP Office 365 ; aucune connexion Microsoft fictive ni sauvegarde d’un nouveau compte Microsoft avant raccordement OAuth2 (phase C).
 - Le mode avancé conserve IMAP/POP3/SMTP, les options de compte et les mécanismes de validation existants.
+
+### Phase G1 — Revue ciblée de stabilisation
+
+- Revue sur l'export Git du commit `2b84456` et le diff `v0.6.4..HEAD`. Correction des courses Google : jeton de renouvellement ignoré après changement de génération, rappel initial interrompu sans accès à une base fermée, exclusion sauvegarde/restauration/import EML et migration du coffre pendant une opération Google active, annulation des flux OAuth y compris pendant l'ouverture du port local.
+- Filtre expéditeur : contrôle de la cohérence du cache avant et après résolution du dossier, contrôle `UIDVALIDITY` avant MOVE côté IMAP, refus d'un MOVE explicitement échoué, absence de suppression d'une ligne de cache réattribuée lors d'une relève concurrente. Pas de changement du protocole pour les opérations historiques hors filtre.
+- Google : désactivation de « Tout synchroniser » sans connexion active ; aucune annonce de succès pour une liste de résultats vide. Aucun changement CSS.
+- Les agendas Google absents sont toujours retirés lors de la découverte complète historique (et préservés en redécouverte manuelle). Le choix de politique de conservation reste à vérifier en qualification, notamment les métadonnées locales. Pas de changement automatique de politique de conservation des données.
+- À qualifier : sauvegarde/restauration sur ancienne base et sur machine sans trousseau d'origine ; courses des autres mutations de messagerie/maintenance ; renouvellement réel Google, tests multiplateformes et charge. Les tests simulés ne constituent ni un audit exhaustif ni une qualification réelle des serveurs.

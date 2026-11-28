@@ -1067,7 +1067,7 @@ async function setSeenUids(account, folder, uids, value = true) {
 
   return unique.length;
 }
-async function moveUids(account, sourceFolder, uids, targetFolder) {
+async function moveUids(account, sourceFolder, uids, targetFolder, { expectedUidValidity } = {}) {
   const unique = [...new Set((uids || []).map(Number).filter(Number.isInteger))];
   if (!account || !sourceFolder || !targetFolder || !unique.length) return 0;
   const client = makeClient(account);
@@ -1075,7 +1075,11 @@ async function moveUids(account, sourceFolder, uids, targetFolder) {
   try {
     const lock = await client.getMailboxLock(sourceFolder);
     try {
-      await client.messageMove(unique.join(','), targetFolder, { uid: true });
+      if (expectedUidValidity !== undefined && (!Number.isSafeInteger(expectedUidValidity) || expectedUidValidity <= 0 || Number(client.mailbox?.uidValidity) !== expectedUidValidity)) {
+        throw new Error('SENDER_SELECTION_CHANGED');
+      }
+      const moved = await client.messageMove(unique.join(','), targetFolder, { uid: true });
+      if (expectedUidValidity !== undefined && moved === false) throw new Error('SENDER_MOVE_FAILED');
     } finally {
       lock.release();
     }

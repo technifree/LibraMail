@@ -38,7 +38,9 @@ const rowsFor = (filters, limit=-1) => {
   const f = sqlFilter(filters);
   return sqlite.prepare(`SELECT m.* FROM messages m ${f.join} WHERE ${f.where} ORDER BY id LIMIT ${Number(limit)}`).all({...f.params});
 };
+let uidValidity = 17;
 const mockDb = {
+  getSyncState: () => ({ uidvalidity: uidValidity }),
   listMessages: params => rowsFor(params,params.limit),
   countMessages: params => ({ n: rowsFor(params).length }),
   countConversations: () => { throw Error('Must not expand threads'); },
@@ -120,7 +122,20 @@ assert(mailList.includes('data-action="filter-sender"'));
   assert.equal(result.processed,0); assert.equal(deleted.length,0); assert.equal(moved.length,0);
   folderMap={trash:'inbox'}; result=await back.moveMessagesToTrash(messages,{trashOnly:true});
   assert.equal(result.processed,0); assert.equal(deleted.length,0);
-  folderMap={trash:'Trash'}; result=await back.moveMessagesToTrash(messages,{trashOnly:true});
-  assert.equal(result.processed,1); assert.equal(moved.length,1); assert.equal(deleted.length,0);
+  folderMap={trash:'Trash'};
+  uidValidity=0; result=await back.moveMessagesToTrash(messages,{trashOnly:true});
+  assert.equal(result.processed,0); assert.equal(moved.length,0);
+  uidValidity=17;
+  back.ensureFolderMap=async()=>{uidValidity=18;return folderMap;};
+  result=await back.moveMessagesToTrash(messages,{trashOnly:true});
+  assert.equal(result.processed,0); assert.equal(moved.length,0);
+  back.ensureFolderMap=async()=>folderMap;
+  result=await back.moveMessagesToTrash(messages,{trashOnly:true});
+  assert.equal(result.processed,1); assert.equal(moved.length,1); assert.equal(moved[0][4].expectedUidValidity,18); assert.equal(deleted.length,0);
+  // A concurrent sync can replace the cache row during the network MOVE.
+  // Never delete the replacement by its reused SQLite rowid.
+  back.imap.moveUids=async()=>{uidValidity=19;};
+  result=await back.moveMessagesToTrash(messages,{trashOnly:true});
+  assert.equal(result.processed,0); assert.equal(deleted.length,0);
   sqlite.close(); console.log('[OK] LibraMail 0.7.0 : filtre expéditeur exact, multi-comptes, sélection intégrale et corbeille protégée');
 })().catch(error=>{console.error(error);process.exitCode=1;});

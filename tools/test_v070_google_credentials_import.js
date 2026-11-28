@@ -73,7 +73,7 @@ async function main() {
   const rpcSource=section(backend,"  'calendar.google.oauth.config':", "  'calendar.google.oauth.status':");
   let beginArgs;
   const env={LIBRAMAIL_GOOGLE_CALENDAR_CLIENT_ID:ID, LIBRAMAIL_GOOGLE_CALENDAR_CLIENT_SECRET:SECRET};
-  const rpc=vm.runInNewContext('({'+rpcSource+'})',{process:{env},googleCalendarOAuthManager:{begin:async args=>{beginArgs=args;return {id:'test',authUrl:'https://accounts.google.com/'};}},openExternalWithSystem:async()=>{}});
+  const rpc=vm.runInNewContext('({'+rpcSource+'})',{process:{env},googleCalendarGeneration:0,assertGoogleCalendarRuntime:()=>{},googleCalendarOAuthManager:{begin:async args=>{beginArgs=args;return {id:'test',authUrl:'https://accounts.google.com/'};}},openExternalWithSystem:async()=>{}});
   assert.deepEqual(json(await rpc['calendar.google.oauth.config']()),{clientId:ID});
   await rpc['calendar.google.oauth.begin']({clientId:'manual',clientSecret:'manual-secret'});
   assert.equal(beginArgs.clientId,ID);assert.equal(beginArgs.clientSecret,SECRET);

@@ -28,6 +28,7 @@
     caldavWriteBusy: false,
     caldavWriteBlocked: false,
     googleConnections: [],
+    googleSyncAllBusy: false,
     googleCalendars: {},
     googleOAuthFlowId: '',
     googleOAuthBusy: false,
@@ -1381,6 +1382,8 @@
     const root = document.getElementById('planner-google-connections');
     const empty = document.getElementById('planner-google-empty');
     if (!root || !empty) return;
+    const syncAll = document.getElementById('btn-planner-google-sync-all');
+    if (syncAll) syncAll.disabled = state.googleSyncAllBusy || !state.googleConnections.some(connection => connection.enabled);
     empty.classList.toggle('hidden', state.googleConnections.length > 0);
     root.classList.toggle('hidden', state.googleConnections.length === 0);
     root.innerHTML = state.googleConnections.map(connection => {
@@ -1693,6 +1696,8 @@
 
   async function syncAllGoogleConnections() {
     const button = document.getElementById('btn-planner-google-sync-all');
+    if (state.googleSyncAllBusy || !state.googleConnections.some(connection => connection.enabled)) return;
+    state.googleSyncAllBusy = true;
     if (button) button.disabled = true;
     googleStatus(t('planner.googleSyncing'), 'info');
     try {
@@ -1700,6 +1705,10 @@
       await loadGoogleConnections();
       await refreshSummary();
       if (document.getElementById('planner-modal')?.classList.contains('open')) await loadEvents();
+      if (!results.length) {
+        googleStatus(t('planner.googleNoConnections'), 'info');
+        return;
+      }
       const failed = results.filter(item => !item.ok || Number(item.result?.failedCalendars) > 0).length;
       const totals = results.reduce((sum, item) => {
         const value = item.result || {};
@@ -1715,7 +1724,8 @@
     } catch (error) {
       googleStatus(`${t('error')} : ${error.message}`, 'error');
     } finally {
-      if (button) button.disabled = false;
+      state.googleSyncAllBusy = false;
+      if (button) button.disabled = !state.googleConnections.some(connection => connection.enabled);
     }
   }
 

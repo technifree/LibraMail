@@ -85,7 +85,7 @@ function createGoogleOAuthFlowManager({
 
   function expireLater(flow) {
     const timer = setTimeout(() => {
-      if (flows.get(flow.id) === flow && flow.status !== 'pending' && flow.status !== 'completing') {
+      if (flows.get(flow.id) === flow && !['starting', 'pending', 'completing'].includes(flow.status)) {
         flows.delete(flow.id);
       }
     }, resultTtl);
@@ -93,9 +93,11 @@ function createGoogleOAuthFlowManager({
   }
 
   function finish(flow, status, { error = '', result = null } = {}) {
-    if (!flow || !['pending', 'completing'].includes(flow.status)) return publicFlow(flow);
+    if (!flow || !['starting', 'pending', 'completing'].includes(flow.status)) return publicFlow(flow);
     clearTimers(flow);
-    closeServer(flow);
+    // A listener still binding must be closed once its listening event arrives.
+    // Closing it here could leave the pending begin() promise unresolved.
+    if (flow.status !== 'starting') closeServer(flow);
     flow.status = status;
     flow.finishedAt = Math.max(flow.startedAt, Number(now()) || Date.now());
     flow.error = cleanError(error, '') || '';
@@ -195,7 +197,7 @@ function createGoogleOAuthFlowManager({
     // Un seul flux interactif à la fois évite d'ouvrir plusieurs navigateurs
     // et de mélanger les retours OAuth dans l'interface.
     for (const flow of flows.values()) {
-      if (flow.status === 'pending' || flow.status === 'completing') {
+      if (['starting', 'pending', 'completing'].includes(flow.status)) {
         throw new Error('Une connexion Google est déjà en cours');
       }
     }
@@ -247,6 +249,11 @@ function createGoogleOAuthFlowManager({
       throw new Error(`Impossible d’ouvrir le retour OAuth2 local : ${cleanError(error)}`);
     });
 
+    if (flow.status !== 'starting') {
+      closeServer(flow);
+      throw new Error('Connexion Google interrompue');
+    }
+
     const address = server.address();
     const port = Number(address?.port) || 0;
     if (!port) {
@@ -280,7 +287,7 @@ function createGoogleOAuthFlowManager({
   function cancel(flowId, reason = 'Connexion Google annulée') {
     const flow = flows.get(String(flowId || '').trim());
     if (!flow) return { cancelled: false };
-    if (!['pending', 'completing'].includes(flow.status)) return { cancelled: false, flow: publicFlow(flow) };
+    if (!['starting', 'pending', 'completing'].includes(flow.status)) return { cancelled: false, flow: publicFlow(flow) };
     const result = finish(flow, 'cancelled', { error: reason });
     return { cancelled: true, flow: result };
   }
@@ -288,7 +295,7 @@ function createGoogleOAuthFlowManager({
   function cancelAll(reason = 'Connexion Google interrompue') {
     let cancelled = 0;
     for (const flow of flows.values()) {
-      if (['pending', 'completing'].includes(flow.status)) {
+      if (['starting', 'pending', 'completing'].includes(flow.status)) {
         finish(flow, 'cancelled', { error: reason });
         cancelled += 1;
       }
