@@ -692,7 +692,31 @@ async function connectGoogleCalendarMock() {
   };
 }
 
+const googleCalendarOperations = new Set();
+let googleCalendarGeneration = 0;
+function assertGoogleCalendarIdle(id) {
+  if (googleCalendarOperations.has(Number(id))) throw new Error('Google Calendar : synchronisation ou opération en cours');
+}
+async function runGoogleCalendarOperation(id, task) {
+  id = Number(id);
+  assertGoogleCalendarIdle(id);
+  const generation = googleCalendarGeneration;
+  const assertActive = () => {
+    if (generation !== googleCalendarGeneration || !runtimeInitialized || masterPassword.isLocked() || maintenanceOperation || shuttingDown) throw new Error('Google Calendar : opération interrompue');
+  };
+  assertActive();
+  googleCalendarOperations.add(id);
+  try { return await task(assertActive); } finally { googleCalendarOperations.delete(id); }
+}
+function runGoogleCalendarWrite(remoteCalendarId, task) {
+  const calendar = db.getCalendarRemoteCalendar(remoteCalendarId);
+  if (!calendar || db.getCalendarConnection(calendar.connectionId)?.provider !== 'google') throw new Error('Calendrier Google introuvable');
+  return runGoogleCalendarOperation(calendar.connectionId, task);
+}
 async function syncGoogleCalendarConnection(connectionId) {
+  return runGoogleCalendarOperation(connectionId, assertActive => syncGoogleCalendarConnectionUnlocked(connectionId, assertActive));
+}
+async function syncGoogleCalendarConnectionUnlocked(connectionId, assertActive) {
   const connection = db.getCalendarConnection(connectionId);
   if (!connection) throw new Error('Connexion calendrier introuvable');
   if (connection.provider !== 'google') throw new Error('Cette connexion calendrier n’est pas Google');
@@ -708,6 +732,7 @@ async function syncGoogleCalendarConnection(connectionId) {
   const engine = calendarGoogleSync.createGoogleCalendarSyncEngine({
     db,
     client,
+    assertActive,
     onProgress: progress => broadcast('calendar.google.sync.progress', {
       connectionId: connection.id,
       label,
@@ -888,6 +913,7 @@ const googleCalendarOAuthManager = calendarGoogleOAuth.createGoogleOAuthFlowMana
 });
 
 function stopGoogleCalendarSensitiveRuntime(reason = 'Opération de sécurité en cours') {
+  googleCalendarGeneration++;
   googleCalendarOAuthManager.cancelAll(reason);
   clearGoogleCalendarTokenCache();
 }
@@ -3973,7 +3999,7 @@ const methods = {
   // ---------- Planning / calendrier ----------
   'calendar.list': async params => db.listCalendarEvents(params || {}),
   'calendar.get': async ({ id }) => db.getCalendarEvent(id),
-  'calendar.save': async ({ id = null, event } = {}) => {
+  'calendar.save': async ({ id = null, event, expectedEtag } = {}) => {
     const numericId = Number(id) || null;
     const requestedRemoteCalendarId = Number(event?.remoteCalendarId) || null;
     assertCalDavReadOnly(requestedRemoteCalendarId);
@@ -3984,7 +4010,7 @@ const methods = {
       if (!existing) throw new Error('Rendez-vous introuvable');
       if (existing.remoteCalendarId) {
         assertCalDavReadOnly(existing.remoteCalendarId);
-        const result = await writeEngine.updateEvent(numericId, event || {});
+        const result = await runGoogleCalendarWrite(existing.remoteCalendarId, assertActive => writeEngine.updateEvent(numericId, event || {}, {expectedEtag,assertActive}));
         if (result.conflict) {
           broadcast('calendar.changed', { action: 'google-write-conflict', id: numericId });
           return { ...(result.event || { id: numericId }), googleConflict: true, googleRemoved: Boolean(result.removed) };
@@ -4002,7 +4028,7 @@ const methods = {
     }
 
     if (requestedRemoteCalendarId) {
-      const result = await writeEngine.createEvent(requestedRemoteCalendarId, event || {});
+      const result = await runGoogleCalendarWrite(requestedRemoteCalendarId, assertActive => writeEngine.createEvent(requestedRemoteCalendarId, event || {}, {assertActive}));
       broadcast('calendar.changed', { action: 'google-created', id: result.event.id });
       broadcast('calendar.google.changed', { action: 'event-created', remoteCalendarId: requestedRemoteCalendarId });
       return result.event;
@@ -4012,12 +4038,12 @@ const methods = {
     broadcast('calendar.changed', { action: 'created', id: saved.id });
     return saved;
   },
-  'calendar.remove': async ({ id } = {}) => {
+  'calendar.remove': async ({ id, expectedEtag } = {}) => {
     const numericId = Number(id);
     const existing = db.getCalendarEvent(numericId);
     if (existing?.remoteCalendarId) {
       assertCalDavReadOnly(existing.remoteCalendarId);
-      const result = await googleCalendarWriteEngine().deleteEvent(numericId);
+      const result = await runGoogleCalendarWrite(existing.remoteCalendarId, assertActive => googleCalendarWriteEngine().deleteEvent(numericId, {expectedEtag,assertActive}));
       if (result.conflict) {
         broadcast('calendar.changed', { action: 'google-delete-conflict', id: numericId });
         return { removed: false, conflict: true, event: result.event || null, googleRemoved: Boolean(result.removed) };
@@ -4042,6 +4068,7 @@ const methods = {
     db.listCalendarRemoteCalendars({ connectionId, selectedOnly, includeCachedCount:includeCachedCount === true && Number(connectionId)>0 }),
   'calendar.remoteCalendars.select': async ({ id, selected = true } = {}) => {
     if (isCalDavCalendar(id)) return caldavRuntime.select(id, selected);
+    assertGoogleCalendarIdle(db.getCalendarRemoteCalendar(id)?.connectionId);
     const result = db.setCalendarRemoteCalendarSelected(id, Boolean(selected));
     if (result.removedEvents) cleanupOrphanCalendarAttachmentFiles();
     broadcast('calendar.changed', {
@@ -4147,6 +4174,40 @@ const methods = {
   'calendar.google.sync': async ({ id } = {}) =>
     syncGoogleCalendarConnection(Number(id)),
 
+  'calendar.google.syncCalendar': async ({ id } = {}) => {
+    const calendar = db.getCalendarRemoteCalendar(id);
+    const connection = calendar && db.getCalendarConnection(calendar.connectionId);
+    if (!connection || connection.provider !== 'google' || !connection.enabled || !calendar.selected) throw new Error('Calendrier Google indisponible');
+    return runGoogleCalendarOperation(connection.id, async assertActive => {
+      const engine = calendarGoogleSync.createGoogleCalendarSyncEngine({ db, client:googleCalendarClientForConnection(connection), assertActive });
+      const result = await engine.syncRemoteCalendar(calendar);
+      if (result.removed) cleanupOrphanCalendarAttachmentFiles();
+      broadcast('calendar.changed', {action:'google-synced', remoteCalendarId:calendar.id});
+      broadcast('calendar.google.changed', {action:'synced', connectionId:connection.id, remoteCalendarId:calendar.id});
+      return result;
+    });
+  },
+  'calendar.google.setColor': async ({ id, color } = {}) => {
+    const calendar = db.getCalendarRemoteCalendar(id);
+    if (!calendar || db.getCalendarConnection(calendar.connectionId)?.provider !== 'google') throw new Error('Calendrier Google introuvable');
+    assertGoogleCalendarIdle(calendar.connectionId);
+    const saved = db.setCalendarRemoteCalendarColor(id, color, 'google');
+    broadcast('calendar.changed', {action:'google-color',remoteCalendarId:saved.id});
+    broadcast('calendar.google.changed', {action:'color',connectionId:saved.connectionId});
+    return saved;
+  },
+  'calendar.google.rediscover': async ({ id } = {}) => {
+    const connection = db.getCalendarConnection(id);
+    if (!connection || connection.provider !== 'google' || !connection.enabled) throw new Error('Connexion Google indisponible');
+    return runGoogleCalendarOperation(connection.id, async assertActive => {
+      const engine = calendarGoogleSync.createGoogleCalendarSyncEngine({db,client:googleCalendarClientForConnection(connection),assertActive});
+      const result = await engine.rediscover(connection.id);
+      broadcast('calendar.changed', {action:'google-discovery',connectionId:connection.id});
+      broadcast('calendar.google.changed', {action:'discovery',connectionId:connection.id});
+      return {added:result.created,missing:result.missing};
+    });
+  },
+
   'calendar.google.syncAll': async () => {
     const rows = db.listCalendarConnections({ enabledOnly: true })
       .filter(connection => connection.provider === 'google');
@@ -4174,6 +4235,7 @@ const methods = {
     const connection = db.getCalendarConnection(id);
     if (!connection) return { removed: false, credentialRemoved: true };
     if (isCalDav(connection)) return caldavRuntime.remove(id);
+    assertGoogleCalendarIdle(connection.id);
     clearGoogleCalendarTokenCache(connection.id);
     const result = db.removeCalendarConnection(connection.id);
     let credentialRemoved = true;

@@ -120,6 +120,12 @@ Document technique de préparation, établi à partir de l'archive transmise sou
 - L'API Google Calendar, les scopes existants et PKCE sont conservés. Une configuration de test externe peut imposer une reconnexion après sept jours. Qualification réelle et gestion des calendriers distants à poursuivre ; pas de client OAuth2 LibraMail enregistré dans ce lot.
 - Références : https://developers.google.com/identity/protocols/oauth2/native-app et https://developers.google.com/workspace/calendar/api/auth.
 
+### Phase E2 — Gestion des calendriers Google
+
+- Actualisation par agenda sélectionné, compteur du cache, couleur locale persistante (migration SQLite additive), redécouverte manuelle sans suppression et nouveaux agendas désactivés. Les droits d’un agenda absent sont neutralisés jusqu’à la prochaine découverte. La synchronisation normale conserve le comportement de retrait des agendas absents d’une liste complète.
+- Refus des réponses Google mal formées avant réconciliation du cache ; exclusion mutuelle des synchronisations et des écritures via RPC sur un même compte. L’ETag à l’ouverture du formulaire est conservé pour les modifications et suppressions ; une version locale plus récente entraîne un conflit sans écriture distante. Qualification réelle à poursuivre.
+- Aucune modification des couleurs sur Google, aucun changement des identifiants OAuth.
+
 ### Phase F — Filtrage rapide par expéditeur (à développer)
 
 - Action directe sur l'expéditeur depuis la liste des messages ou la lecture ; conserver une action contextuelle et permettre l'extension explicite à tous les comptes.

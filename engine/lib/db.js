@@ -620,6 +620,7 @@ function init(dataDir) {
   ensureColumn('calendar_events', 'subscription_id', 'INTEGER');
   ensureColumn('calendar_events', 'category_id', 'INTEGER REFERENCES calendar_categories(id) ON DELETE SET NULL');
   ensureColumn('calendar_events', 'remote_calendar_id', 'INTEGER REFERENCES calendar_remote_calendars(id) ON DELETE CASCADE');
+  ensureColumn('calendar_remote_calendars', 'local_color_override', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('calendar_events', 'remote_event_id', 'TEXT');
   ensureColumn('calendar_events', 'remote_etag', 'TEXT');
   ensureColumn('calendar_events', 'remote_updated_at', 'INTEGER NOT NULL DEFAULT 0');
@@ -2421,12 +2422,12 @@ function calendarRow(row) {
   };
 }
 
-function normalizeCalendarEvent(input = {}) {
+function normalizeCalendarEvent(input = {}, { allowHistorical = false } = {}) {
   const title = String(input.title || '').trim().slice(0, 240);
   if (!title) throw new Error('Le titre du rendez-vous est obligatoire');
   const startAt = Number(input.startAt);
   let endAt = Number(input.endAt);
-  if (!Number.isFinite(startAt) || startAt <= 0) throw new Error('Date de début invalide');
+  if (!Number.isFinite(startAt) || (allowHistorical ? typeof input.startAt !== 'number' : startAt <= 0)) throw new Error('Date de début invalide');
   if (!Number.isFinite(endAt) || endAt <= startAt) endAt = startAt + 60 * 60 * 1000;
   const rawColor = String(input.color || '').trim();
   const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor.toUpperCase() : '';
@@ -2858,6 +2859,7 @@ function calendarRemoteCalendarRow(row) {
     description: String(row.description || ''),
     timeZone: String(row.time_zone || ''),
     color: String(row.color || ''),
+    localColorOverride: Boolean(row.local_color_override),
     accessRole: String(row.access_role || ''),
     primary: Boolean(row.primary_flag),
     selected: Boolean(row.selected),
@@ -2938,13 +2940,14 @@ function saveCalendarRemoteCalendar(input = {}, id = null) {
   return getCalendarRemoteCalendar(result.lastInsertRowid);
 }
 
-function setCalendarRemoteCalendarColor(id, color) {
+function setCalendarRemoteCalendarColor(id, color, provider = 'caldav') {
   const current = getCalendarRemoteCalendar(id);
-  if (!current || !['icloud','caldav'].includes(getCalendarConnection(current.connectionId)?.provider) ||
-      typeof color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(color)) throw new Error('Invalid CalDAV calendar color');
+  const allowed = provider === 'google' ? ['google'] : ['icloud','caldav'];
+  if (!current || !allowed.includes(getCalendarConnection(current.connectionId)?.provider) ||
+      typeof color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(color)) throw new Error('Couleur de calendrier invalide');
   const normalized = color.toUpperCase(), now = Date.now();
   return db.transaction(() => {
-    db.prepare('UPDATE calendar_remote_calendars SET color=?,updated_at=? WHERE id=?').run(normalized,now,current.id);
+    db.prepare('UPDATE calendar_remote_calendars SET color=?,local_color_override=1,updated_at=? WHERE id=?').run(normalized,now,current.id);
     db.prepare('UPDATE calendar_events SET color=?,updated_at=? WHERE remote_calendar_id=? AND color<>?').run(normalized,now,current.id,normalized);
     return getCalendarRemoteCalendar(current.id);
   })();
@@ -3015,7 +3018,7 @@ function getCalendarRemoteCalendarByRemoteId(connectionId, remoteId) {
   );
 }
 
-function syncCalendarRemoteCalendars(connectionId, items = []) {
+function syncCalendarRemoteCalendars(connectionId, items = [], { preserveMissing = false, newDisabled = false } = {}) {
   const connection = Number(connectionId);
   if (!(connection > 0) || !getCalendarConnection(connection)) {
     throw new Error('Connexion calendrier introuvable');
@@ -3027,6 +3030,7 @@ function syncCalendarRemoteCalendars(connectionId, items = []) {
   let created = 0;
   let updated = 0;
   let removed = 0;
+  let missing = 0;
 
   const tx = db.transaction(() => {
     for (const input of rows) {
@@ -3039,7 +3043,8 @@ function syncCalendarRemoteCalendars(connectionId, items = []) {
         connectionId: connection,
         // Une sélection explicite dans LibraMail doit survivre aux changements
         // de visibilité dans l'interface Google.
-        selected: current ? current.selected : input?.selected !== false,
+        selected: current ? current.selected : !newDisabled && input?.selected !== false,
+        color: current?.localColorOverride ? current.color : input.color,
       }, current?.id || null);
       if (current) updated += 1;
       else created += 1;
@@ -3055,6 +3060,12 @@ function syncCalendarRemoteCalendars(connectionId, items = []) {
 
     for (const current of existing) {
       if (seen.has(current.remoteId)) continue;
+      missing++;
+      if (preserveMissing) {
+        // Keep the cache but prevent writes to a calendar whose rights are unknown.
+        saveCalendarRemoteCalendar({ ...current, accessRole: 'missing' }, current.id);
+        continue;
+      }
       removed += db.prepare('DELETE FROM calendar_remote_calendars WHERE id=?').run(current.id).changes;
     }
   });
@@ -3064,6 +3075,7 @@ function syncCalendarRemoteCalendars(connectionId, items = []) {
     created,
     updated,
     removed,
+    missing,
     calendars: listCalendarRemoteCalendars({ connectionId: connection }),
   };
 }
@@ -3095,6 +3107,8 @@ function syncCalendarRemoteEvents(remoteCalendarId, items = [], { fullSync = fal
   const remoteCalendar = getCalendarRemoteCalendar(calendarId);
   if (!(calendarId > 0) || !remoteCalendar) throw new Error('Agenda distant introuvable');
 
+  // Google can return legitimate historical events with non-positive Unix timestamps.
+  const allowHistorical = getCalendarConnection(remoteCalendar.connectionId)?.provider === 'google';
   const rows = Array.isArray(items) ? items : [];
   const existingRows = db.prepare(`SELECT id, remote_event_id, remote_etag, remote_updated_at
     FROM calendar_events WHERE remote_calendar_id=?`).all(calendarId);
@@ -3149,7 +3163,7 @@ function syncCalendarRemoteEvents(remoteCalendarId, items = [], { fullSync = fal
           location: input?.location,
           notes: input?.notes,
           color: remoteCalendar.color,
-        });
+        }, { allowHistorical });
       } catch {
         skipped += 1;
         continue;

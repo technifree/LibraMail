@@ -250,7 +250,10 @@ function createGoogleCalendarClient({
     const items = [];
     let pageToken = '';
     let nextSyncToken = '';
+    const seenPages = new Set();
     do {
+      if (seenPages.has(pageToken)) throw new GoogleCalendarApiError('Pagination Google Calendar invalide');
+      seenPages.add(pageToken);
       const payload = await request('GET', '/users/me/calendarList', {
         query: {
           maxResults: CALENDAR_PAGE_SIZE,
@@ -258,9 +261,11 @@ function createGoogleCalendarClient({
           pageToken,
         },
       });
-      for (const entry of payload?.items || []) {
-        const normalized = normalizeCalendarListEntry(entry);
-        if (normalized) items.push(normalized);
+      if (!Array.isArray(payload?.items)) throw new GoogleCalendarApiError('Liste Google Calendar invalide');
+      for (const entry of payload.items) {
+        const normalized = entry && normalizeCalendarListEntry(entry);
+        if (!normalized || (!normalized.deleted && !['freeBusyReader', ...READABLE_ROLES].includes(normalized.accessRole))) throw new GoogleCalendarApiError('Calendrier Google invalide');
+        items.push(normalized);
       }
       pageToken = String(payload?.nextPageToken || '');
       if (!pageToken) nextSyncToken = String(payload?.nextSyncToken || '');
@@ -285,7 +290,10 @@ function createGoogleCalendarClient({
     let pageToken = '';
     let nextSyncToken = '';
     let timeZone = '';
+    const seenPages = new Set();
     do {
+      if (seenPages.has(pageToken)) throw new GoogleCalendarApiError('Pagination Google Calendar invalide');
+      seenPages.add(pageToken);
       const query = {
         maxResults: EVENT_PAGE_SIZE,
         showDeleted: true,
@@ -298,9 +306,11 @@ function createGoogleCalendarClient({
         if (timeMax) query.timeMax = String(timeMax);
       }
       const payload = await request('GET', `/calendars/${calendarPath}/events`, { query });
-      for (const entry of payload?.items || []) {
-        const normalized = normalizeGoogleEvent(entry);
-        if (normalized) items.push(normalized);
+      if (!Array.isArray(payload?.items)) throw new GoogleCalendarApiError('Liste de rendez-vous Google invalide');
+      for (const entry of payload.items) {
+        const normalized = entry && normalizeGoogleEvent(entry);
+        if (!normalized) throw new GoogleCalendarApiError('Rendez-vous Google non interprétable');
+        items.push(normalized);
       }
       if (!timeZone) timeZone = String(payload?.timeZone || '');
       pageToken = String(payload?.nextPageToken || '');

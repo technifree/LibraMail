@@ -35,6 +35,7 @@
     googleManagedClient: false,
     googleOAuthPollTimer: null,
     googleMock: { enabled: false, connected: false, connectionId: null, mock: null },
+    editingGoogleEtag: null,
     editingRemoteEvent: false,
     editingRemoteWritable: false,
     summaryTimer: null,
@@ -730,6 +731,7 @@
   function closeEditor() {
     if (state.caldavWriteBusy) return;
     state.editingCalDav = null;
+    state.editingGoogleEtag = null;
     state.caldavOperationId = '';
     state.caldavWriteBlocked = false;
     document.getElementById('planner-editor')?.classList.add('hidden');
@@ -785,8 +787,9 @@
     const caldav = caldavEvent(event);
     const writable = remote && (caldav
       ? event.remoteCalendarAccessRole === 'caldav-readWrite' && /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(String(event.remoteEtag || '')) && !String(event.remoteEventId || '').includes('#') && Boolean(event.remoteEventId)
-      : googleWritableRole(event?.remoteCalendarAccessRole));
+      : googleWritableRole(event?.remoteCalendarAccessRole) && Boolean(event.remoteEtag));
     const readOnly = remote && !writable;
+    state.editingGoogleEtag = remote && !caldav ? String(event.remoteEtag || '') : null;
     state.editingRemoteEvent = remote;
     state.editingRemoteWritable = writable;
     // Snapshot the ETag at opening; an automatic refresh must not replace it.
@@ -1028,7 +1031,7 @@
     button.disabled = true;
     try {
       const id = Number(document.getElementById('planner-event-id').value || 0) || null;
-      const saved = await App.rpc('calendar.save', { id, event: editorPayload() });
+      const saved = await App.rpc('calendar.save', { id, event: editorPayload(), ...(state.editingGoogleEtag !== null ? {expectedEtag:state.editingGoogleEtag} : {}) });
       if (saved?.googleConflict) {
         await loadEvents();
         if (saved.googleRemoved) {
@@ -1073,6 +1076,7 @@
     const id = Number(document.getElementById('planner-event-id').value || 0);
     if (!id) return;
     const openingCalDav = state.editingCalDav;
+    const openingGoogleEtag = state.editingGoogleEtag;
     const accepted = await plannerConfirm({
       title: t('planner.deleteTitle'),
       message: t('planner.deleteConfirm'),
@@ -1083,10 +1087,10 @@
         ? t('planner.googleDeleteNote')
         : t('planner.deleteNote'),
     });
-    if (!accepted || Number(document.getElementById('planner-event-id').value || 0) !== id || state.editingCalDav !== openingCalDav) return;
+    if (!accepted || Number(document.getElementById('planner-event-id').value || 0) !== id || state.editingCalDav !== openingCalDav || state.editingGoogleEtag !== openingGoogleEtag) return;
     if (state.editingCalDav) return caldavEditorAction('remove');
     try {
-      const result = await App.rpc('calendar.remove', { id });
+      const result = await App.rpc('calendar.remove', { id, ...(openingGoogleEtag !== null ? {expectedEtag:openingGoogleEtag} : {}) });
       if (result?.conflict) {
         await loadEvents();
         if (result.googleRemoved) {
@@ -1313,6 +1317,7 @@
   }
 
   function googleRoleLabel(role = '') {
+    if (role === 'missing') return t('planner.caldavInactive');
     if (role === 'owner') return t('planner.googleRoleOwner');
     if (role === 'writer') return t('planner.googleRoleWriter');
     if (role === 'writerWithoutPrivateAccess') return t('planner.googleRoleWriterPrivate');
@@ -1351,7 +1356,7 @@
       const calendars = {};
       for (const connection of state.googleConnections) {
         calendars[connection.id] = await App.rpc('calendar.remoteCalendars.list', {
-          connectionId: connection.id,
+          connectionId: connection.id, includeCachedCount:true,
         }) || [];
       }
       state.googleCalendars = calendars;
@@ -1393,11 +1398,15 @@
           `<span class="planner-google-badge">${esc(googleRoleLabel(calendar.accessRole))}</span>`,
         ].filter(Boolean).join('');
         const name = calendar.name || calendar.remoteId;
-        return `<label class="planner-google-calendar-row">
-          <input type="checkbox" data-google-calendar-select="${Number(calendar.id)}" ${calendar.selected ? 'checked' : ''} aria-label="${esc(t('planner.googleCalendarEnable', { name }))}">
-          <span class="planner-google-calendar-name"><i class="planner-google-calendar-swatch" style="--calendar-color:${esc(color)}"></i><span title="${esc(name)}">${esc(name)}</span></span>
-          <span class="planner-google-calendar-badges">${badges}</span>
-        </label>`;
+        const available = connection.enabled && calendar.accessRole !== 'missing';
+        const count = Number.isSafeInteger(calendar.cachedEventCount) ? t('planner.caldavCachedCount',{count:calendar.cachedEventCount}) : '';
+        const status = !available || !calendar.selected ? t('planner.caldavInactive') : calendar.lastStatus === 'error' ? t('error') : calendar.lastSyncAt ? t('planner.lastSync',{date:formatLastSync(calendar.lastSyncAt)}) : t('planner.caldavNotSynced');
+        return `<div class="planner-caldav-calendar-row planner-caldav-managed-row">
+          <label><input type="checkbox" data-google-calendar-select="${Number(calendar.id)}" ${calendar.selected ? 'checked' : ''} aria-label="${esc(t('planner.googleCalendarEnable', { name }))}"><span title="${esc(name)}">${esc(name)}</span></label>
+          <input type="color" data-google-calendar-color="${Number(calendar.id)}" value="${esc(color)}" title="${esc(t('planner.caldavLocalColor'))}" aria-label="${esc(t('planner.caldavLocalColor'))}">
+          <button type="button" class="btn compact" data-google-calendar-sync="${Number(calendar.id)}" ${available && calendar.selected ? '' : 'disabled'} title="${esc(t('planner.caldavRefreshCalendar'))}" aria-label="${esc(t('planner.caldavRefreshCalendar'))}"><i class="fa-solid fa-rotate"></i></button>
+          <div class="planner-caldav-row-meta">${badges}${count ? `<small>${esc(count)}</small>` : ''}<small>${esc(status)}</small></div>
+        </div>`;
       }).join('') : `<div class="planner-google-empty"><i class="fa-regular fa-calendar-xmark"></i><span>${esc(t('planner.googleNoCalendars'))}</span></div>`;
       return `<div class="planner-google-connection" data-google-connection-id="${Number(connection.id)}">
         <div class="planner-google-connection-head">
@@ -1408,6 +1417,7 @@
           </div>
           <div class="planner-google-connection-actions">
             <button class="iconbtn" type="button" data-google-sync="${Number(connection.id)}" title="${esc(t('planner.googleSync'))}"><i class="fa-solid fa-rotate"></i></button>
+            <button class="iconbtn" type="button" data-google-rediscover="${Number(connection.id)}" ${connection.enabled ? '' : 'disabled'} title="${esc(t('planner.caldavRediscover'))}" aria-label="${esc(t('planner.caldavRediscover'))}"><i class="fa-solid fa-magnifying-glass"></i></button>
             <button class="iconbtn danger-hover" type="button" data-google-remove="${Number(connection.id)}" title="${esc(t('planner.googleDisconnect'))}"><i class="fa-solid fa-link-slash"></i></button>
           </div>
         </div>
@@ -1416,6 +1426,18 @@
     }).join('');
 
     root.querySelectorAll('[data-google-sync]').forEach(button => button.addEventListener('click', () => syncGoogleConnection(Number(button.dataset.googleSync), button)));
+    root.querySelectorAll('[data-google-calendar-sync]').forEach(el => el.addEventListener('click', () => googleManage(el, async () => {
+      const result = await App.rpc('calendar.google.syncCalendar',{id:Number(el.dataset.googleCalendarSync)});
+      return googleSyncMessage(result);
+    })));
+    root.querySelectorAll('[data-google-calendar-color]').forEach(el => el.addEventListener('change', () => googleManage(el, async () => {
+      await App.rpc('calendar.google.setColor',{id:Number(el.dataset.googleCalendarColor),color:el.value});
+      return t('planner.caldavSettingsSaved');
+    })));
+    root.querySelectorAll('[data-google-rediscover]').forEach(el => el.addEventListener('click', () => googleManage(el, async () => {
+      const r = await App.rpc('calendar.google.rediscover',{id:Number(el.dataset.googleRediscover)});
+      return t('planner.caldavRediscovered',{added:Number(r.added)||0,missing:Number(r.missing)||0});
+    })));
     root.querySelectorAll('[data-google-remove]').forEach(button => button.addEventListener('click', () => disconnectGoogleConnection(Number(button.dataset.googleRemove))));
     root.querySelectorAll('[data-google-calendar-select]').forEach(input => input.addEventListener('change', () => setGoogleCalendarSelected(Number(input.dataset.googleCalendarSelect), input.checked, input)));
   }
@@ -1628,6 +1650,22 @@
       updated: Number(result.updated) || 0,
       removed: Number(result.removed) || 0,
     });
+  }
+
+  async function googleManage(control, task) {
+    control.disabled = true;
+    googleStatus(t('planner.googleSyncing'),'info');
+    let message, type = 'success';
+    try { message = await task(); }
+    catch (error) { message = `${t('error')} : ${error.message}`; type = 'error'; }
+    finally {
+      try {
+        await loadGoogleConnections();
+        await refreshSummary();
+        if (document.getElementById('planner-modal')?.classList.contains('open')) await loadEvents();
+      } finally { control.disabled = false; }
+      googleStatus(message,type);
+    }
   }
 
   async function syncGoogleConnection(id, button = null) {
