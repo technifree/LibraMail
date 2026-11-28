@@ -126,12 +126,14 @@ Document technique de préparation, établi à partir de l'archive transmise sou
 - Refus des réponses Google mal formées avant réconciliation du cache ; exclusion mutuelle des synchronisations et des écritures via RPC sur un même compte. L’ETag à l’ouverture du formulaire est conservé pour les modifications et suppressions ; une version locale plus récente entraîne un conflit sans écriture distante. Qualification réelle à poursuivre.
 - Aucune modification des couleurs sur Google, aucun changement des identifiants OAuth.
 
-### Phase F — Filtrage rapide par expéditeur (à développer)
+### Phase F — Filtrage rapide par expéditeur (qualification en cours)
 
 - Action directe sur l'expéditeur depuis la liste des messages ou la lecture ; conserver une action contextuelle et permettre l'extension explicite à tous les comptes.
 - Filtrer sur l'adresse électronique réelle, pas sur le nom affiché ; recherche exacte sur les messages indexés, sans modifier les messages ni créer de règle automatique. Afficher le périmètre, le nombre de résultats et un moyen de quitter le filtre.
 - Réutiliser la recherche existante et les opérations groupées avec confirmation ; la sélection globale doit respecter strictement le filtre et le périmètre, y compris les résultats non chargés. Aucun blocage ou suppression automatique.
 - Tester les homonymes, adresses ressemblantes, comptes multiples, pagination, retour à la vue précédente, opérations groupées et traductions FR/EN. Qualification et non-régression avant publication 0.7.0.
+- Implémentation : bouton filtre liste/lecteur, compte du message par défaut ou tous les comptes sur choix explicite. Messages reçus indexés (dossiers locaux et indésirables inclus, envoyés/corbeille exclus), égalité SQL paramétrée NOCASE, affichage individuel sans expansion de fil, chargement par paliers de 500 et sélection globale indépendante du chargement.
+- Suppression : validation des identifiants individuels et du périmètre côté moteur, aucune suppression définitive dans cette vue, corbeille requise pour IMAP. Une sélection globale est invalidée au rafraîchissement. Qualification réelle multi-comptes et UI à effectuer.
 
 ## 1. Audit de l'existant
 

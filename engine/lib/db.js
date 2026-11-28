@@ -809,6 +809,7 @@ function conversationOrder(sortBy, sortDirection, alias = 'r') {
 
 function buildFilter({
   accountId = null,
+  fromAddress = null,
   folder = null,
   folderRole = null,
   folderRoles = null,
@@ -823,6 +824,14 @@ function buildFilter({
   const where = [];
   const params = {};
 
+  // Exact mailbox match, never a LIKE pattern or display name.
+  if (fromAddress !== null) {
+    if (typeof fromAddress !== 'string' || !/^[^\s<>@]+@[^\s<>@]+$/.test(fromAddress) || fromAddress.length > 320) {
+      throw new Error('Invalid sender address');
+    }
+    where.push('m.from_addr = @fromAddress COLLATE NOCASE');
+    params.fromAddress = fromAddress;
+  }
   if (folder) {
     where.push('m.folder = @folder');
     params.folder = folder;

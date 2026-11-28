@@ -1559,7 +1559,8 @@ function resolveSelection(items) {
 
 function selectionItemsForView(target = {}, conversationMode = true) {
   const filters = markReadFiltersForView(target);
-  const useConversations = conversationMode !== false;
+  // Never expand a sender selection to a conversation.
+  const useConversations = target.type !== 'sender' && conversationMode !== false;
   const counts = useConversations
     ? db.countConversations(filters)
     : db.countMessages(filters);
@@ -1616,6 +1617,20 @@ function markReadFiltersForView(target = {}) {
     spam: 0,
     excludeLocalFolders: true,
   };
+
+  if (type === 'sender') {
+    const fromAddress = target.fromAddress;
+    if (typeof fromAddress !== 'string' || fromAddress.length > 320 || !/^[^\s<>@]+@[^\s<>@]+$/.test(fromAddress)) {
+      throw new Error('Invalid sender address');
+    }
+    const senderFilters = { fromAddress, folderRoles: ['inbox', 'other', 'junk'], spam: null, excludeLocalFolders: false };
+    if (target.scope === 'account') {
+      const accountId = String(target.accountId || '');
+      if (!getAccount(accountId)) throw new Error('Invalid account');
+      senderFilters.accountId = accountId;
+    } else if (target.scope !== 'all') throw new Error('Invalid sender scope');
+    return senderFilters;
+  }
 
   if (type === 'unified') return filters;
 
@@ -1844,7 +1859,28 @@ async function resolveSenderIconsForEmails(emails = []) {
   return result;
 }
 
-async function moveMessagesToTrash(messages, { source = 'manual', onProgress = null } = {}) {
+// A sender-filter deletion must never expand threads or include a row that
+// has left the filter since selection (in particular a row now in Trash).
+function resolveSenderDeletion(items, target) {
+  const filters = markReadFiltersForView(target);
+  if (target.type !== 'sender' || !Array.isArray(items) || items.some(item =>
+      item?.type !== 'message' || !Number.isSafeInteger(Number(item.id)) || Number(item.id) <= 0)) {
+    throw new Error('Invalid sender selection');
+  }
+  const ids = [...new Set(items.map(item => Number(item.id)))];
+  const messages = db.getMessagesByIds(ids);
+  // Match SQLite NOCASE (ASCII case folding); do not broaden to names or domains.
+  const fold = value => String(value || '').replace(/[A-Z]/g, c => c.toLowerCase());
+  if (messages.length !== ids.length || messages.some(message =>
+      fold(message.from_addr) !== fold(filters.fromAddress)
+      || !filters.folderRoles.includes(message.folder_role)
+      || (filters.accountId && message.account_id !== filters.accountId))) {
+    throw new Error('SENDER_SELECTION_CHANGED');
+  }
+  return messages;
+}
+
+async function moveMessagesToTrash(messages, { source = 'manual', onProgress = null, trashOnly = false } = {}) {
   const total = Array.isArray(messages) ? messages.length : 0;
   let completed = 0;
   const succeededIds = [];
@@ -1871,6 +1907,9 @@ async function moveMessagesToTrash(messages, { source = 'manual', onProgress = n
       }
 
       try {
+        if (trashOnly && group.some(message => !['inbox', 'other', 'junk'].includes(message.folder_role))) {
+          throw new Error('SENDER_SELECTION_CHANGED');
+        }
         if (isLocalImportedMessage(first)) {
           const ids = group.map(message => message.id);
           if (first.folder_role === 'trash') localDeletedIds.push(...ids);
@@ -1885,7 +1924,10 @@ async function moveMessagesToTrash(messages, { source = 'manual', onProgress = n
           if (gmail && !gmailMaps.has(account.id)) {
             gmailMaps.set(account.id, ensureFolderMap(account, { force: true }));
           }
-          const folders = gmail ? await gmailMaps.get(account.id) : await ensureFolderMap(account);
+          const folders = gmail ? await gmailMaps.get(account.id) : await ensureFolderMap(account, { force: trashOnly });
+          if (trashOnly && account.receiveProtocol !== 'pop3' && (!folders.trash || first.folder === folders.trash)) {
+            throw new Error('SENDER_TRASH_UNAVAILABLE');
+          }
           if (account.receiveProtocol === 'pop3') {
             const ids = group.map(message => message.id);
             if (first.folder_role === 'trash') localDeletedIds.push(...ids);
@@ -1902,6 +1944,7 @@ async function moveMessagesToTrash(messages, { source = 'manual', onProgress = n
               if (!group.every(message => gmailPolicy.deletionMode(folders, message) === mode)) {
                 throw new Error('Dossier Gmail incohérent. Actualisez le compte.');
               }
+              if (trashOnly && mode === 'delete') throw new Error('SENDER_TRASH_UNAVAILABLE');
               if (mode === 'delete') await imap.deleteUids(account, first.folder, uids);
               else {
                 await imap.moveUids(account, first.folder, uids, folders.trash);
@@ -3855,9 +3898,9 @@ const methods = {
     }
     return { processed: messages.length, flag, value: Boolean(value) };
   },
-  'messages.batchDelete': async ({ items }) => {
-    const messages = resolveSelection(items);
-    return moveMessagesToTrash(messages, { source: 'batch-delete' });
+  'messages.batchDelete': async ({ items, senderView }) => {
+    const messages = senderView ? resolveSenderDeletion(items, senderView) : resolveSelection(items);
+    return moveMessagesToTrash(messages, { source: 'batch-delete', trashOnly: Boolean(senderView) });
   },
   'messages.restore': async ({ id }) => {
     const messages = resolveTrashRestoreSelection([{ type: 'message', id }]);

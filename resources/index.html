@@ -269,6 +269,18 @@
         <button class="iconbtn" id="btn-date-groups"><i class="fa-solid fa-calendar-week"></i></button>
       </div>
     </div>
+    <div id="sender-filter-bar" class="bulk-actions hidden" role="group" data-i18n-title="senderFilter.action">
+      <i class="fa-solid fa-filter" aria-hidden="true"></i>
+      <span id="sender-filter-address"></span>
+      <select id="sender-filter-scope" data-i18n-title="senderFilter.scope">
+        <option value="account" data-i18n="senderFilter.account"></option>
+        <option value="all" data-i18n="senderFilter.all"></option>
+      </select>
+      <button class="iconbtn" type="button" id="btn-clear-sender-filter" data-i18n-title="senderFilter.clear"><i class="fa-solid fa-xmark"></i></button>
+      <span id="sender-filter-account" class="hidden"></span>
+      <small data-i18n="senderFilter.received"></small>
+      <button class="btn compact hidden" id="btn-sender-more" type="button" data-i18n="senderFilter.more"></button>
+    </div>
     <div id="bulk-actions" class="bulk-actions hidden" role="toolbar" aria-label="Actions sur la sélection">
       <span class="bulk-selection-count"><i class="fa-solid fa-square-check"></i><span id="bulk-count">0</span></span>
       <span class="bulk-separator"></span>
@@ -358,6 +370,7 @@
           <button class="btn" id="btn-export-eml" data-i18n-title="action.exportEml"><i class="fa-solid fa-file-export"></i><span data-i18n="action.exportEml"></span></button>
           <button class="btn" id="btn-mode"><i class="fa-solid fa-code"></i><span data-i18n="action.viewtext"></span></button>
           <span class="sep"></span>
+          <button class="iconbtn" id="btn-r-filter-sender" type="button" data-i18n-title="senderFilter.action"><i class="fa-solid fa-filter"></i></button>
           <button class="iconbtn" id="btn-r-contact" data-i18n-title="contacts.addSender"><i class="fa-solid fa-user-plus"></i></button>
           <button class="iconbtn" id="btn-r-seen" data-i18n-title="action.markUnread"><i class="fa-solid fa-envelope"></i></button>
           <button class="iconbtn" id="btn-r-flag" data-i18n-title="action.flag"><i class="fa-regular fa-star"></i></button>

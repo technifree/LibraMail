@@ -822,15 +822,33 @@ body.resizing-panes.resize-rows { cursor: row-resize; }
 /* ============================================================
    Tri, états lu/non lu, groupes de dates et conversations dépliables
    ============================================================ */
-#list-header { min-height: 54px; padding: 7px 9px 7px 12px; }
-.list-heading { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-#list-title, #list-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.list-controls { margin-left: auto; display: flex; align-items: center; gap: 3px; flex: none; }
+/* The pane can be resized independently of the window. Keep controls at
+   their intrinsic width and wrap rather than clip the selected option. */
+#list-header {
+  min-height: 54px; padding: 7px 9px 7px 12px;
+  flex: none; flex-wrap: wrap; gap: 5px 8px;
+}
+.list-heading {
+  min-width: 0; flex: 1 1 160px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr);
+  align-items: center; gap: 2px 6px;
+}
+#btn-select-all { grid-row: 1 / span 2; }
+#list-title, #list-sub {
+  grid-column: 2; display: block; white-space: normal;
+  overflow: visible; overflow-wrap: anywhere; text-overflow: clip;
+}
+.list-controls {
+  margin-left: auto; display: flex; align-items: center; gap: 3px;
+  flex: 0 1 auto; min-width: 0; max-width: 100%;
+  flex-wrap: wrap; justify-content: flex-end;
+}
 #list-sort {
-  width: 104px; height: 30px; padding: 4px 24px 4px 7px;
+  flex: none; width: auto; min-width: min(100%, 150px); max-width: 100%;
+  height: 30px; padding: 4px 7px;
   font-size: 11.5px; color: var(--fg-muted); background: var(--bg-input);
 }
-.list-controls .iconbtn { width: 28px; height: 28px; }
+.list-controls .iconbtn { width: 28px; height: 28px; flex: none; }
 .list-controls .iconbtn.active { background: var(--accent-soft); color: var(--accent); }
 .list-controls .iconbtn:disabled { opacity: .35; cursor: default; }
 .list-refreshing {
@@ -921,10 +939,6 @@ body.resizing-panes.resize-rows { cursor: row-resize; }
   height: 1px; background: var(--border);
 }
 
-@media (max-width: 1180px) {
-  #list-sort { width: 82px; }
-  #list-header .sub { display: none; }
-}
 .mail-row.selected { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
 
 /* ---------- Accordéon des groupes temporels ---------- */
@@ -1601,6 +1615,45 @@ body.resizing-panes.resize-rows { cursor: row-resize; }
   overflow: visible;
   position: relative;
   z-index: 12;
+}
+/* Sender filter: keep contents readable in narrow message panes. */
+#sender-filter-bar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 5px 7px;
+  padding: 7px 9px;
+  align-items: center;
+  min-width: 0;
+}
+#sender-filter-bar > .fa-filter { grid-area: 1 / 1; color: var(--accent); }
+#sender-filter-address {
+  grid-area: 1 / 2;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+#btn-clear-sender-filter { grid-area: 1 / 3; }
+#sender-filter-scope {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+#sender-filter-account,
+#sender-filter-bar > small {
+  grid-column: 1 / -1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+#btn-sender-more {
+  grid-column: 1 / -1;
+  justify-self: start;
+  max-width: 100%;
+  white-space: normal;
 }
 .bulk-selection-count {
   display: inline-flex;

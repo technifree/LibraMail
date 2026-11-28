@@ -2782,6 +2782,69 @@ const App = (() => {
   }
 
   // ---------- Liste ----------
+  function senderFilterTarget() {
+    if (view.type !== 'sender') return null;
+    return { type: 'sender', fromAddress: view.fromAddress, scope: view.scope,
+      ...(view.scope === 'account' ? { accountId: view.accountId } : {}) };
+  }
+
+  function senderFilterBar() {
+    const bar = document.getElementById('sender-filter-bar');
+    if (!bar) return;
+    const active = view.type === 'sender';
+    bar.classList.toggle('hidden', !active);
+    document.getElementById('list-pane').classList.toggle('sender-filter-active', active);
+    if (!active) return;
+    document.getElementById('sender-filter-address').textContent = view.fromAddress;
+    const scope = document.getElementById('sender-filter-scope');
+    scope.options[0].disabled = !accounts.some(account => account.id === view.accountId);
+    scope.options[0].textContent = t('senderFilter.account');
+    scope.value = view.scope;
+    const account = document.getElementById('sender-filter-account');
+    const showAccount = view.scope === 'account' && !scope.options[0].disabled;
+    account.textContent = showAccount ? accountLabel(view.accountId) : '';
+    account.classList.toggle('hidden', !showAccount);
+    document.getElementById('list-title').textContent = t('senderFilter.title');
+  }
+
+  function exitSenderFilter() {
+    if (view.type !== 'sender') return false;
+    const previous = view;
+    view = previous.returnView;
+    document.getElementById('list-title').textContent = previous.returnTitle;
+    // Sidebar summaries may have been rebuilt during the filter.
+    document.querySelectorAll('.side-item').forEach(button => {
+      const match = view.type === 'account' ? button.dataset.view === `account:${view.accountId}`
+        : view.type === 'localFolder' ? button.dataset.localFolderId === String(view.localFolderId)
+        : view.type === 'label' ? button.dataset.labelId === String(view.labelId)
+        : button.dataset.view === view.type;
+      button.classList.toggle('active', match);
+    });
+    ++listRefreshToken;
+    list.setData([], mailListOptions(false));
+    clearReader();
+    senderFilterBar();
+    return true;
+  }
+
+  async function filterBySender(row) {
+    const fromAddress = String(row?.from_addr || '').trim();
+    if (!/^[^\s<>@]+@[^\s<>@]+$/.test(fromAddress) || fromAddress.length > 320) return;
+    const previous = view.type === 'sender' ? view.returnView : view;
+    const returnTitle = view.type === 'sender' ? view.returnTitle : document.getElementById('list-title').textContent;
+    const accountId = accounts.some(account => account.id === row.account_id) ? row.account_id : null;
+    if (!accountId) { status(t('senderFilter.invalidAccount'), 'error'); return; }
+    view = { type: 'sender', fromAddress, accountId, scope: 'account', limit: 500, returnView: previous, returnTitle };
+    document.querySelectorAll('.side-item').forEach(button => button.classList.remove('active'));
+    document.getElementById('btn-sender-more').classList.add('hidden');
+    document.getElementById('search-input').value = '';
+    updateSearchClearButton();
+    setReaderModalOpen(false);
+    clearReader();
+    list.setData([], mailListOptions(false));
+    await refresh({ preferCache: false });
+  }
+
   function listParams() {
     const params = {
       folderRole: 'inbox', spam: 0,
@@ -2791,7 +2854,15 @@ const App = (() => {
       sortBy: config.sortBy || 'date',
       sortDirection: config.sortDirection || 'desc',
     };
-    if (view.type === 'spam') {
+    if (view.type === 'sender') {
+      delete params.folderRole;
+      params.folderRoles = ['inbox', 'other', 'junk'];
+      params.spam = null;
+      params.excludeLocalFolders = false;
+      params.fromAddress = view.fromAddress;
+      params.limit = view.limit || 500;
+      if (view.scope === 'account') params.accountId = view.accountId;
+    } else if (view.type === 'spam') {
       delete params.folderRole;
       params.folderRoles = ['inbox', 'junk'];
       params.spam = 1;
@@ -2908,7 +2979,8 @@ const App = (() => {
       const processed = Number(result?.processed) || 0;
       const errors = Array.isArray(result?.errors) ? result.errors : [];
 
-      if (processed > 0 && errors.length === 0) patchVisibleRowsRead();
+      if (processed > 0 && errors.length === 0 && view.type !== 'sender') patchVisibleRowsRead();
+      else if (view.type === 'sender') await refreshVisibleList({ preserveListState: true });
 
       invalidateListViewCacheAfterMutation();
 
@@ -2939,6 +3011,7 @@ const App = (() => {
   }
 
   function updateFolderActionButton() {
+    senderFilterBar();
     updateMarkViewReadButton();
     const button = document.getElementById('btn-empty-folder');
     if (!button) return;
@@ -3318,6 +3391,7 @@ const App = (() => {
     updateBulkSelection([], { total: 0, allSelected: false });
     invalidateListViewCacheAfterMutation();
     scheduleSidebarCountsRefresh(160);
+    if (view.type === 'sender') refreshVisibleList({ preserveListState: true }).catch(error => status(error.message, 'error'));
   }
 
   async function prefetchLocalFolderView(folderId) {
@@ -3436,15 +3510,19 @@ const App = (() => {
     const rows = Array.isArray(result?.rows) ? result.rows : [];
     const counts = result?.counts || {};
     updateFolderActionButton();
-    list.setData(rows, mailListOptions(preserveListState));
-    document.getElementById('list-sub').textContent = listSubtitle(counts, conversationMode);
+    const senderView = view.type === 'sender';
+    document.getElementById('btn-sender-more')?.classList.toggle('hidden', !senderView || Number(counts.n) <= rows.length);
+    // Global selection is a snapshot, not an instruction to select future arrivals.
+    list.setData(rows, mailListOptions(preserveListState && !(senderView && list.allViewSelectionItems)));
+    document.getElementById('list-sub').textContent = listSubtitle(counts, conversationMode)
+      + (senderView && Number(counts.n) > rows.length ? ` · ${t('senderFilter.shown', { count: rows.length })}` : '');
     hydrateSenderIcons(rows).catch(() => {});
   }
 
   function updateCurrentListCacheRows(rows) {
     if (!list) return;
     const params = listParams();
-    const conversationMode = config.conversationView !== false;
+    const conversationMode = view.type !== 'sender' && config.conversationView !== false;
     const key = listViewCacheKey(params, conversationMode);
     const cached = listViewCache.get(key);
     if (!cached) return;
@@ -3526,8 +3604,10 @@ const App = (() => {
     if (!preserveListState) closeQuickLabelMenu();
     if (!list || !ws || ws.readyState !== WebSocket.OPEN) return;
 
+    senderFilterBar();
     const params = listParams();
-    const conversationMode = config.conversationView !== false;
+    const conversationMode = view.type !== 'sender' && config.conversationView !== false;
+    if (view.type === 'sender') preferCache = false;
     const method = conversationMode ? 'conversations.list' : 'messages.list';
     const cacheKey = listViewCacheKey(params, conversationMode);
     const token = ++listRefreshToken;
@@ -3655,15 +3735,19 @@ const App = (() => {
   }
 
   async function searchFor(query, { preserveListState = false } = {}) {
+    if (view.type === 'sender') return;
     if (!preserveListState) {
       closeQuickLabelMenu();
       clearConversationPanel();
     }
     if (!query.trim()) return refresh({ preserveListState });
+    const token = ++listRefreshToken;
     try {
       let rows = await rpc('messages.search', {
         query, limit: 300, sortBy: config.sortBy || 'date', sortDirection: config.sortDirection || 'desc',
       });
+      if (token !== listRefreshToken || view.type === 'sender'
+          || document.getElementById('search-input').value !== query) return;
       rows = decorateRows(rows);
       list.setData(rows, mailListOptions(preserveListState));
       document.getElementById('list-sub').textContent = t('list.searchCount', { count: rows.length });
@@ -5217,7 +5301,9 @@ const App = (() => {
   async function quickAction(row, action, sourceElement = null) {
     if (action !== 'label') closeQuickLabelMenu();
     if (action !== 'local-folder') closeLocalFolderMenu();
-    if (action === 'toggle-thread') {
+    if (action === 'filter-sender') {
+      await filterBySender(row).catch(error => status(error.message, 'error'));
+    } else if (action === 'toggle-thread') {
       // LibraMail 0.2.24 UI v18 — action dédiée émise par la flèche.
       await toggleConversation(row);
     } else if (action === 'seen') {
@@ -5239,6 +5325,7 @@ const App = (() => {
       clearReader();
       await refreshVisibleList({ preserveListState: true });
     } else if (action === 'delete') {
+      const senderView = senderFilterTarget();
       const permanent = row.folder_role === 'trash';
       const accepted = await confirmAction({
         title: t(permanent ? 'trash.deleteTitle' : 'trash.moveTitle'),
@@ -5250,7 +5337,8 @@ const App = (() => {
       });
       if (!accepted) return;
       const deletedItems = [selectionItemFromRow(row)];
-      const result = await rpc('messages.batchDelete', { items: deletedItems });
+      if (senderView && JSON.stringify(senderFilterTarget()) !== JSON.stringify(senderView)) return;
+      const result = await rpc('messages.batchDelete', { items: deletedItems, ...(senderView ? { senderView } : {}) });
       const errorCount = Array.isArray(result?.errors) ? result.errors.length : 0;
       if (!Number(result?.processed) && errorCount) {
         status(`${t('error')} : ${result.errors[0].error}`, 'error');
@@ -5267,7 +5355,7 @@ const App = (() => {
     } else if (action === 'spam') {
       const result = await rpc('messages.batchMarkSpam', {
         items: [selectionItemFromRow(row)],
-        isSpam: view.type !== 'spam',
+        isSpam: view.type === 'sender' ? !Boolean(row.is_spam) : view.type !== 'spam',
       });
       if (!Number(result.processed) && result.errors?.length) {
         status(`${t('error')} : ${result.errors[0].error}`, 'error');
@@ -5469,20 +5557,23 @@ const App = (() => {
       return;
     }
 
-    const target = currentMarkReadTarget();
+    const target = senderFilterTarget() || currentMarkReadTarget();
     if (!target) {
       list.selectAll();
       return;
     }
 
     const requestKey = JSON.stringify(target);
+    const requestToken = listRefreshToken;
     const result = await rpc('messages.selectionForView', {
       view: target,
-      conversationMode: config.conversationView !== false,
+      conversationMode: target.type !== 'sender' && config.conversationView !== false,
     });
 
     // Une réponse arrivée après un changement de vue ne doit rien sélectionner.
-    if (JSON.stringify(currentMarkReadTarget()) !== requestKey) return;
+    if (JSON.stringify(senderFilterTarget() || currentMarkReadTarget()) !== requestKey) return;
+    if (target.type === 'sender' && (requestToken !== listRefreshToken
+        || renderedListCacheKey !== listViewCacheKey(listParams(), false))) return;
     if (String(document.getElementById('search-input')?.value || '').trim()) return;
 
     list.setAllViewSelection(result?.items || []);
@@ -5642,30 +5733,37 @@ const App = (() => {
   async function runBulkDelete() {
     if (!bulkSelection.length) return;
     const selectedCount = bulkSelection.length;
+    const deletionSnapshot = selectionPayload();
+    const senderSnapshot = senderFilterTarget();
     const hasPermanent = bulkSelection.some(item => item.folderRole === 'trash');
     const accepted = await confirmAction({
       title: t('selection.deleteTitle', { count: selectedCount }),
-      message: t(hasPermanent ? 'selection.deleteMixedMessage' : 'selection.deleteMessage', { count: selectedCount }),
+      message: t(senderSnapshot ? 'senderFilter.deleteMessage' : hasPermanent ? 'selection.deleteMixedMessage' : 'selection.deleteMessage', { count: selectedCount }),
       confirmLabel: t('selection.delete'),
       icon: 'fa-trash-can',
       danger: true,
     });
     if (!accepted) return;
+    if ((senderSnapshot || senderFilterTarget()) && (JSON.stringify(senderFilterTarget()) !== JSON.stringify(senderSnapshot)
+        || JSON.stringify(selectionPayload()) !== JSON.stringify(deletionSnapshot))) {
+      status(t('senderFilter.selectionChanged'), 'info');
+      return;
+    }
     status(t('selection.deleting', { count: selectedCount }), 'busy');
     try {
-      const deletedItems = selectionPayload();
-      const result = await rpc('messages.batchDelete', { items: deletedItems });
+      const deletedItems = senderSnapshot ? deletionSnapshot : selectionPayload();
+      const result = await rpc('messages.batchDelete', { items: deletedItems, ...(senderSnapshot ? { senderView: senderSnapshot } : {}) });
       closeReaderTabsForItems(deletedItems);
       const errorCount = Array.isArray(result.errors) ? result.errors.length : 0;
       status(errorCount
-        ? t('contacts.spamSkippedTrusted', { processed: result.processed || 0, skipped: errorCount })
+        ? (senderSnapshot ? t('senderFilter.deletePartial', { processed: result.processed || 0, skipped: errorCount }) : t('contacts.spamSkippedTrusted', { processed: result.processed || 0, skipped: errorCount }))
         : t('selection.processed', { count: result.processed || 0 }),
       errorCount ? 'error' : 'success');
       clearReader();
       await reconcileAfterMessageDeletion(deletedItems);
       if (errorCount) await refreshVisibleList({ preserveListState: true });
     } catch (error) {
-      status(`${t('error')} : ${error.message}`, 'error');
+      status(error.message === 'SENDER_SELECTION_CHANGED' ? t('senderFilter.selectionChanged') : `${t('error')} : ${error.message}`, 'error');
     }
   }
 
@@ -11385,6 +11483,28 @@ const App = (() => {
     document.getElementById('btn-forward').onclick = () =>
       Viewer.current && openCompose(Viewer.current, 'forward');
     document.getElementById('btn-export-eml').onclick = exportCurrentMessageEml;
+    document.getElementById('btn-r-filter-sender').onclick = () => {
+      if (Viewer.current?.meta) filterBySender(Viewer.current.meta).catch(error => status(error.message, 'error'));
+    };
+    document.getElementById('btn-sender-more').onclick = () => {
+      if (view.type !== 'sender') return;
+      view = { ...view, limit: (view.limit || 500) + 500 };
+      list.clearSelection();
+      document.getElementById('btn-sender-more').classList.add('hidden');
+      refresh({ preserveListState: true, preferCache: false }).catch(error => status(error.message, 'error'));
+    };
+    document.getElementById('btn-clear-sender-filter').onclick = () => {
+      if (exitSenderFilter()) refresh({ preferCache: false }).catch(error => status(error.message, 'error'));
+    };
+    document.getElementById('sender-filter-scope').onchange = event => {
+      if (view.type !== 'sender') return;
+      if (event.target.value === 'account' && !accounts.some(account => account.id === view.accountId)) return;
+      view = { ...view, scope: event.target.value === 'account' ? 'account' : 'all', limit: 500 };
+      document.getElementById('btn-sender-more').classList.add('hidden');
+      clearReader();
+      list.setData([], mailListOptions(false));
+      refresh({ preferCache: false }).catch(error => status(error.message, 'error'));
+    };
     document.getElementById('btn-r-contact').onclick = openCurrentCorrespondentContact;
     document.getElementById('btn-r-label').onclick = toggleLabelMenu;
 
@@ -11441,10 +11561,14 @@ const App = (() => {
     const searchInput = document.getElementById('search-input');
     const clearSearchButton = document.getElementById('btn-clear-search');
     searchInput.addEventListener('input', event => {
+      exitSenderFilter();
       updateSearchClearButton();
       updateMarkViewReadButton();
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => searchFor(event.target.value), 280);
+      const query = event.target.value;
+      searchTimer = setTimeout(() => {
+        if (view.type !== 'sender' && searchInput.value === query) searchFor(query);
+      }, 280);
     });
     searchInput.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || !searchInput.value) return;
