@@ -52,19 +52,29 @@ const { directory, stageForward, safeFilename, cleanupPrepared } = require('../e
 
     // Vérification MIME réelle, hors ligne : pièce jointe reçue -> copie -> transfert.
     // mailparser et nodemailer sont les bibliothèques déjà utilisées par le moteur.
-    const MailComposer = require('../engine/node_modules/nodemailer/lib/mail-composer');
+    const nodemailer = require('../engine/node_modules/nodemailer');
+    const buildMime = async message => {
+      const transport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
+      try {
+        const info = await transport.sendMail(message);
+        assert(Buffer.isBuffer(info.message));
+        return info.message;
+      } finally {
+        if (typeof transport.close === 'function') transport.close();
+      }
+    };
     const { simpleParser } = require('../engine/node_modules/mailparser');
-    const sourceMime = await new MailComposer({
+    const sourceMime = await buildMime({
       from: 'alice@example.net', to: 'bob@example.net', subject: 'Original', text: 'Bonjour',
       attachments: original.slice(0, 2).map(a => ({ filename: a.filename, content: a.content })),
-    }).compile().build();
+    });
     const parsedOriginal = await simpleParser(sourceMime);
     assert.equal(parsedOriginal.attachments.length, 2);
     const forwardedFiles = stageForward(data, parsedOriginal.attachments, [0, 1]);
-    const forwardedMime = await new MailComposer({
+    const forwardedMime = await buildMime({
       from: 'bob@example.net', to: 'carol@example.net', subject: 'Tr: Original', text: 'Transfert',
       attachments: forwardedFiles.map(a => ({ filename: a.filename, path: a.path })),
-    }).compile().build();
+    });
     const parsedForward = await simpleParser(forwardedMime);
     assert.equal(parsedForward.attachments.length, 2);
     assert.deepEqual(parsedForward.attachments[0].content, original[0].content);
@@ -72,6 +82,7 @@ const { directory, stageForward, safeFilename, cleanupPrepared } = require('../e
     assert.equal(parsedForward.subject, 'Tr: Original');
 
     // Qualification du vrai module SMTP via simulation du transport, sans serveur extérieur.
+    assert.equal(typeof require('../engine/lib/smtp').send, 'function');
     const smtpSrc = fs.readFileSync(path.join(__dirname, '../engine/lib/smtp.js'), 'utf8');
     let smtpCount = 0;
     let captured = null;
@@ -81,25 +92,37 @@ const { directory, stageForward, safeFilename, cleanupPrepared } = require('../e
       close() { closed++; },
     };
     const mailAuth = { smtpAuth: () => ({ user: 'fixture', pass: 'fixture' }) };
-    const FakeMailComposer = class {
-      constructor(message) { this.message = message; }
-      compile() { return { build: async () => Buffer.from(JSON.stringify({ n: this.message.attachments.length })) }; }
-    };
+    let failMime = false;
     const smtpModule = { exports: {} };
     const builtinRequire = require;
     const localRequire = name => {
-      if (name === 'nodemailer') return { createTransport: () => { smtpCount++; return mockTransport; } };
-      if (name === 'nodemailer/lib/mail-composer') return FakeMailComposer;
+      if (name === 'nodemailer') return { createTransport: options => {
+        if (options.streamTransport) {
+          if (failMime) return { async sendMail() { throw new Error('MIME fixture failure'); }, close() {} };
+          return nodemailer.createTransport(options);
+        }
+        smtpCount++;
+        return mockTransport;
+      } };
       if (name === './mail_auth') return mailAuth;
       return builtinRequire(name);
     };
-    vm.runInNewContext('(function(require,module,exports){' + smtpSrc + '\n})', {})(localRequire, smtpModule, smtpModule.exports);
+    vm.runInNewContext('(function(require,module,exports){' + smtpSrc + '\n})', { Buffer, Date, console, process })(localRequire, smtpModule, smtpModule.exports);
     const smtp = smtpModule.exports;
     const account = { email: 'alice@example.net', smtp: { host: 'smtp.example.net' } };
     const mail = {
-      to: 'bob@example.net', subject: 'Transfert multi-PJ', text: 'Message de test', attachments: prepared.slice(0, 2),
+      to: 'bob@example.net', bcc: 'private@example.net', subject: 'Transfert multi-PJ', text: 'Message de test', attachments: prepared.slice(0, 2),
     };
-    await smtp.send(account, mail);
+    const result = await smtp.send(account, mail);
+    assert(Buffer.isBuffer(result.raw));
+    const parsedSent = await simpleParser(result.raw);
+    assert.equal(parsedSent.subject, mail.subject);
+    assert.equal(parsedSent.messageId, captured.messageId);
+    assert.equal(parsedSent.bcc, undefined);
+    assert.equal(captured.bcc, mail.bcc);
+    assert.equal(parsedSent.attachments.length, 2);
+    assert.deepEqual(parsedSent.attachments[0].content, original[0].content);
+    assert.deepEqual(parsedSent.attachments[1].content, original[1].content);
     assert.equal(smtpCount, 1);
     assert.equal(closed, 1);
     assert.equal(captured.attachments.length, 2);
@@ -112,6 +135,9 @@ const { directory, stageForward, safeFilename, cleanupPrepared } = require('../e
       /ENOENT|Pièce jointe/,
     );
     assert.equal(smtpCount, beforeBadSend, 'Fichier manquant : aucun contact SMTP ne doit démarrer');
+    failMime = true;
+    await assert.rejects(smtp.send(account, mail), /MIME fixture failure/);
+    assert.equal(smtpCount, beforeBadSend, 'Échec de génération MIME : aucun contact SMTP ne doit démarrer');
 
     const ui = fs.readFileSync(path.join(__dirname, '../resources/js/app.js'), 'utf8');
     const backend = fs.readFileSync(path.join(__dirname, '../engine/backend.js'), 'utf8');

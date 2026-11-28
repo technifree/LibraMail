@@ -245,3 +245,9 @@ Chaque événement doit posséder une origine explicite (`local`, `google`, `mic
 - ZIP : vérifier la taille décompressée déclarée pendant l'écriture (avant transmission du bloc excédentaire), nettoyer le fichier partiel en cas d'erreur et conserver la vérification CRC finale. Les sauvegardes valides ne changent pas de format.
 - Tests : flux HTTP bloqué après réception des en-têtes, réponse trop volumineuse, pagination sans fin, confidentialité des diagnostics, extraction ZIP valide et archive à taille déclarée falsifiée. Aucun changement de schéma, CSS ou dépendance.
 - La revue ne couvre pas exhaustivement tous les appels réseau, toutes les mutations historiques ou la chaîne binaire. L'export G1 ne contient pas `engine/package-lock.json` : audit des dépendances installées et qualification des sauvegardes natives/migration encore requis avant publication.
+
+### Phase G2.2 — Compatibilité Nodemailer 10
+
+- Remplacer l'import direct de `lib/mail-composer` par le transport public `streamTransport` avec sortie Buffer, sans connexion réseau. Préparer la copie Envoyés avant l'envoi SMTP pour éviter qu'un échec de génération MIME après acceptation distante soit signalé comme un échec d'envoi. Préserver les destinataires Bcc pour SMTP, les exclure de la copie locale, et conserver les pièces jointes et l'identifiant du message.
+- Adapter le test historique 0.6.4 : chargement du vrai module SMTP, génération et lecture MIME réelles hors ligne, vérification des octets des pièces jointes, absence de Bcc dans la copie et absence de tentative SMTP après un échec de génération.
+- À qualifier sur les dépendances installées (Nodemailer 10.6.1, ImapFlow 2.12.2, MailParser 3.15.0) : suite complète et échanges réels, notamment copie Envoyés, pièces jointes et réception IMAP. Aucun changement de manifeste dans ce correctif.

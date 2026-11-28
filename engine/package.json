@@ -11,10 +11,10 @@
   "dependencies": {
     "@napi-rs/keyring": "^1.3.0",
     "better-sqlite3": "^11.3.0",
-    "imapflow": "^1.0.164",
-    "mailparser": "^3.7.1",
+    "imapflow": "2.12.2",
+    "mailparser": "3.15.0",
     "node-pop3": "^0.15.0",
-    "nodemailer": "^9.0.5",
+    "nodemailer": "10.6.1",
     "ws": "^8.18.0"
   },
   "overrides": {
