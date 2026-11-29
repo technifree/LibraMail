@@ -251,3 +251,23 @@ Chaque événement doit posséder une origine explicite (`local`, `google`, `mic
 - Remplacer l'import direct de `lib/mail-composer` par le transport public `streamTransport` avec sortie Buffer, sans connexion réseau. Préparer la copie Envoyés avant l'envoi SMTP pour éviter qu'un échec de génération MIME après acceptation distante soit signalé comme un échec d'envoi. Préserver les destinataires Bcc pour SMTP, les exclure de la copie locale, et conserver les pièces jointes et l'identifiant du message.
 - Adapter le test historique 0.6.4 : chargement du vrai module SMTP, génération et lecture MIME réelles hors ligne, vérification des octets des pièces jointes, absence de Bcc dans la copie et absence de tentative SMTP après un échec de génération.
 - À qualifier sur les dépendances installées (Nodemailer 10.6.1, ImapFlow 2.12.2, MailParser 3.15.0) : suite complète et échanges réels, notamment copie Envoyés, pièces jointes et réception IMAP. Aucun changement de manifeste dans ce correctif.
+
+## Bilan de qualification G3 à H1 — 29 novembre 2026
+
+Ce bilan actualise les objectifs historiques ci-dessus ; Microsoft Mail et Graph restent hors périmètre 0.7.0. Les résultats concernent les builds de qualification, pas une release publiée.
+
+| Contrôle | Résultat et réserve |
+|---|---|
+| G2 | 112/112 tests automatisés réussis ; dernier audit npm production sans avis détecté. Pas d’audit exhaustif. |
+| G3 | Mesures du moteur satisfaisantes à court terme ; endurance et consommation de l’interface non mesurées. |
+| G4 Linux portable | 14/14 contrôles fonctionnels réussis ; arrêt après la série portable et reconnaissance du moteur imapsync dans cette série à confirmer. |
+| G4 DEB | Installation 0.7.0 réussie ; droits d’exécution corrects ; anomalie de lancement depuis le compte de test non résolue. |
+| G5 Windows | Build et archive conformes ; essais manuels partiels positifs, pas de décompte détaillé confirmé. |
+| G6 macOS | Run 46241050470 (81498ac) : arm64 et x86_64, ZIP et SHA-256, imapsync autonome, SQLite natif, RPC authentifié, arrêt propre et isolation des données réussis ; GUI, Gatekeeper et comptes réels non qualifiés. |
+| G7 migration 0.6.4 → 0.7.0 | Données de référence 9/9, sauvegardes et ancien DEB disponibles ; conservation après migration non validée. |
+| POP3, calendriers distants et migration IMAP | Essais réels POP3 et migration IMAP non confirmés ; tous les cas de modification/suppression des calendriers distants non qualifiés manuellement. |
+| H1 | DEX 0.7.0 : 42 pages et 21 figures ; documentation FR/EN préparée. |
+
+Linux/Windows : run 46229687584 (9b24cfb). Les six paquets de qualification ont passé leurs contrôles SHA-256. Les paquets de release devront être vérifiés de nouveau.
+
+**Avant la publication stable :** terminer ou arbitrer explicitement les réserves DEB/migration et Windows, vérifier la documentation et les tests sur la branche finale. macOS demeure expérimental. Ne pas déplacer un tag existant. L’annonce Technifree ne doit être publiée qu’après réussite de la Release GitHub.

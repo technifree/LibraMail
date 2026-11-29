@@ -8,79 +8,78 @@
 > **English** · [Français](#français)
 
 LibraMail is a lightweight, local-first desktop email client built with
-Neutralinojs and a self-contained Node.js engine. It manages several IMAP/SMTP
+Neutralinojs and a self-contained Node.js engine. It manages several IMAP/POP3/SMTP
 accounts without requiring Node.js to be installed on the target computer.
 
 ![LibraMail main window](docs/screenshots/libramail-main.png)
 
 <!-- LIBRAMAIL:RELEASE-EN:START -->
-## Latest version — 0.7.0 (2026-11-24)
+## Latest version — 0.7.0 (2026-11-29)
 
-- This version is under development and has not been released.
-- Automatic detection of Gmail, Outlook, Hotmail and Live accounts.
-- Explicit identification of read-only ICS subscriptions.
-- Initial Microsoft OAuth2 components.
+- New account setup assistant with provider detection, advanced settings and guidance for Gmail app passwords.
+- Authenticated Apple iCloud / CalDAV connections, calendar discovery and synchronization according to read/write permissions.
+- Quick filtering by actual sender address from the message list or reader, for one account or all accounts.
+- Stronger isolation of ongoing operations, locking and IMAP mutation consistency.
 
 [Full release notes](https://github.com/technifree/LibraMail/releases/tag/v0.7.0) · [CHANGELOG](CHANGELOG.md)
 <!-- LIBRAMAIL:RELEASE-EN:END -->
 
 ## Highlights
 
-- Multiple IMAP, POP3 and SMTP accounts with a unified inbox
-- Incremental synchronisation, IMAP batching/recovery, POP3 STARTTLS, automatic startup check and cancellable activity
-- Conversations, full-text search, date groups and unread/total counters
-- Sent, spam and trash folders
-- Labels directly from the message list
-- Contacts, groups, avatars, trusted senders and address autocompletion
-- Calendar with month, week, work-week and year views, ICS/ICAL/VCS/CSV import, read-only Internet ICS subscriptions, authenticated Google Calendar synchronisation and a collapsible main-window agenda pane
-- Provider logos or custom account icons
-- Compose, reply, reply all, forward, Cc, Bcc and attachments
-- Per-account signatures, read receipt and delivery status requests
-- Remote-content blocking and confirmation before opening external links
-- Light and dark themes, French and English interfaces
-- Complete ZIP backup and restore of settings, accounts, contacts, calendar and local mail
-- Linux portable and Debian packages, Windows portable package, and experimental macOS Intel/Apple Silicon packages with bundled Node.js
+- Multiple IMAP, POP3 and SMTP accounts with a unified inbox; account setup assistant and Gmail app-password guidance.
+- Incremental synchronisation, IMAP batching/recovery, POP3 STARTTLS, automatic startup check and cancellable activity.
+- Conversations, search, date groups, unread/total counters, quick sender filtering and bulk operations.
+- Sent, spam and trash folders, labels, nested local folders, EML import/export and address/domain spam rules.
+- Contacts, groups, avatars, trusted senders, address autocompletion and CSV statistics.
+- Compose, reply, reply all, forward, Cc, Bcc, attachments, per-account signatures, read receipt and delivery status requests; local drafts and scheduled sending.
+- Local planner with month, week, work-week and year views, categories, local attachments, ICS/ICAL/VCS/CSV import, startup summary and collapsible agenda pane.
+- Read-only Internet ICS subscriptions, authenticated Google Calendar synchronisation and Apple iCloud/CalDAV connections. Two-way synchronisation where permissions and supported event types allow it.
+- IMAP mailbox copying with imapsync, folder discovery, mandatory dry run, filters, history and protected optional mirroring (destination only).
+- Encrypted local message store, credential vault, optional master password, remote-content blocking, link confirmation and backup/restore.
+- Provider logos or custom account icons; light/dark themes, French/English UI and embedded Node.js runtime. No LibraMail subscription or cloud account.
+
+**Compatibility:** Gmail requires an app password where permitted. Google Calendar OAuth2 is separate from Gmail; a user-provided desktop OAuth client is required for Calendar. Outlook, Hotmail, Live and Microsoft 365 email are not supported in 0.7.0. macOS remains experimental.
+
+**Documentation:** [French user guide (PDF)](docs/DEX_LibraMail_0.7.0.pdf) · 42 pages, 21 illustrations.
 
 ## Privacy
 
-LibraMail stores accounts, settings, the SQLite index and downloaded messages
-locally. On macOS, the data directory is `~/Library/Application Support/LibraMail/data`;
-on Linux and Windows, the local `data/` directory is used. Public GitHub builds
-are generated without personal data. There is no LibraMail cloud account or telemetry.
+Messages and settings are stored locally: `data/` in portable packages, `~/.local/share/libramail/data/` (or `$XDG_DATA_HOME/libramail/data/`) for DEB installations, and `~/Library/Application Support/LibraMail/data/` on macOS. Passwords are protected by the system vault or optional master password. Backups exclude account passwords; the recovery password protects the key needed to read encrypted messages on another computer. The ZIP is not necessarily fully encrypted. Disk encryption is recommended.
 
-**Never commit or publish the `data/` directory or a private build produced with
-`--with-data`.** It may contain account credentials and complete messages.
+Public builds contain no personal data. There is no LibraMail cloud account or telemetry. **Never publish `data/`, unredacted logs, personal backups or private builds created with `--with-data`.**
 
 ## Download
 
-The [GitHub Releases](https://github.com/technifree/LibraMail/releases) include
-Linux portable and Debian (`.deb`) packages, a Windows portable package and,
-starting with 0.6.3, experimental macOS packages for Intel and Apple Silicon.
+[Official downloads](https://github.com/technifree/LibraMail/releases). Choose the architecture, verify the supplied SHA-256 checksums and back up your data before upgrading.
 
-### Linux
+### Linux portable (x86_64)
 
-Extract the archive and run:
+Extract the complete archive to a writable folder and run:
 
 ```bash
-chmod +x libramail libramail-app runtime/node/bin/node
 ./check_portable.sh
 ./libramail
 ```
 
-The graphical interface requires GTK/WebKitGTK packages provided by the Linux
-distribution.
+GTK/WebKitGTK is required. If executable permissions were lost, verify the archive and use the TAR.GZ package. Start from your normal graphical session, without sudo.
 
-### Windows
+### Linux DEB (amd64)
 
-Extract the archive and double-click `LibraMail.exe`.
-The Node.js runtime is embedded; Microsoft Edge WebView2 is required by the Neutralino window.
+```bash
+sudo apt install ./libramail_0.7.0_amd64.deb
+```
+
+Start from the applications menu or run `libramail` without sudo. APT handles system dependencies.
+
+### Windows (x86_64)
+
+Extract the entire archive and double-click `LibraMail.exe`. The embedded Node.js runtime needs no separate installation; Microsoft Edge WebView2 is required.
 
 ### macOS (experimental)
 
-Choose the ZIP matching your Mac (`x86_64` for Intel, `arm64` for Apple Silicon),
-extract `LibraMail.app` and place it in Applications. These builds are **unsigned,
-not notarized and have not been GUI-tested on a physical Mac**; macOS Gatekeeper
-may block their launch. Use test accounts first. See [macOS preview notes](docs/MACOS_PREVIEW.md).
+Choose the Intel x86_64 or Apple Silicon arm64 ZIP containing `LibraMail.app`. Packages are not Developer ID signed or notarized. Do not disable Gatekeeper. See [macOS preview](docs/MACOS_PREVIEW.md).
+
+**Upgrade:** keep your previous profile and a verified backup until all data, credentials and functions have been checked. DEB startup and migration from 0.6.4 are not fully qualified; Windows manual testing is partial. See the [user guide](docs/DEX_LibraMail_0.7.0.pdf) for the full procedure and limitations.
 
 ## Build from source
 
@@ -135,83 +134,78 @@ LibraMail is distributed under the [MIT License](LICENSE).
 # Français
 
 LibraMail est un client de messagerie de bureau léger et local, construit avec
-Neutralinojs et un moteur Node.js autonome. Il gère plusieurs comptes IMAP/SMTP
+Neutralinojs et un moteur Node.js autonome. Il gère plusieurs comptes IMAP/POP3/SMTP
 sans exiger l'installation de Node.js sur l'ordinateur cible.
 
 ![Fenêtre principale de LibraMail](docs/screenshots/libramail-main.png)
 
 <!-- LIBRAMAIL:RELEASE-FR:START -->
-## Dernière version — 0.7.0 (2026-11-24)
+## Dernière version — 0.7.0 (2026-11-29)
 
-- Cette version est en cours de développement et n'est pas encore publiée.
-- Détection automatique des comptes Gmail, Outlook, Hotmail et Live.
-- Identification explicite des abonnements ICS en lecture seule.
-- Ajout des premières briques OAuth2 Microsoft.
+- Nouvel assistant de configuration avec détection du fournisseur, paramètres avancés et aide Gmail pour les mots de passe d’application.
+- Connexion authentifiée Apple iCloud / CalDAV, découverte des calendriers et synchronisation selon les droits de lecture et d’écriture.
+- Filtrage rapide par adresse réelle d’expéditeur, depuis la liste ou le lecteur, pour un compte ou tous les comptes.
+- Renforcement de l’isolation des opérations en cours, du verrouillage et de la cohérence des mutations IMAP.
 
 [Notes de version complètes](https://github.com/technifree/LibraMail/releases/tag/v0.7.0) · [CHANGELOG](CHANGELOG.md)
 <!-- LIBRAMAIL:RELEASE-FR:END -->
 
 ## Fonctions principales
 
-- Plusieurs comptes IMAP, POP3 et SMTP avec boîte unifiée
-- Synchronisation incrémentale, traitement IMAP par lots avec reprise, POP3 STARTTLS, relève au démarrage et activité interruptible
-- Conversations, recherche plein texte et regroupement par période
-- Compteurs de messages non lus et totaux pour chaque compte
-- Dossiers Envoyés, Indésirables et Corbeille
-- Étiquettes directement depuis la liste des messages
-- Contacts, groupes, avatars, expéditeurs de confiance et autocomplétion
-- Planning avec vues mois, semaine, semaine de travail et année, import ICS/ICAL/VCS/CSV, abonnements ICS Internet en lecture seule, synchronisation Google Calendar authentifiée et volet agenda rétractable dans la fenêtre principale
-- Logos de fournisseurs ou icônes de compte personnalisées
-- Rédaction, réponse, réponse à tous, transfert, Cc, Cci et pièces jointes
-- Signatures par compte, demandes d'accusé de lecture et de réception
-- Blocage des contenus distants et confirmation avant ouverture des liens
-- Thèmes clair et sombre, interfaces française et anglaise
-- Sauvegarde et restauration ZIP des paramètres, comptes, contacts, planning et messages
-- Paquets Linux portable et Debian, Windows portable, et macOS Intel/Apple Silicon expérimentaux avec Node.js embarqué
+- Plusieurs comptes IMAP, POP3 et SMTP avec boîte unifiée, assistant de configuration et aide Gmail pour les mots de passe d’application.
+- Synchronisation incrémentale, traitement IMAP par lots avec reprise, POP3 STARTTLS, relève au démarrage et activité interruptible.
+- Conversations, recherche, regroupement par période, compteurs de non-lus et totaux, filtrage rapide par expéditeur et actions groupées.
+- Dossiers Envoyés, Indésirables et Corbeille, étiquettes, dossiers locaux hiérarchiques, import/export EML et règles antispam par adresse/domaine.
+- Contacts, groupes, avatars, expéditeurs de confiance, autocomplétion et statistiques CSV.
+- Rédaction, réponses, transferts, Cc/Cci, pièces jointes, signatures par compte, accusés, brouillons locaux et envois différés.
+- Planning local (mois, semaine, semaine de travail, année), catégories, pièces jointes locales, import ICS/ICAL/VCS/CSV, résumé du jour et volet agenda rétractable.
+- Abonnements ICS Internet en lecture seule, synchronisation Google Calendar authentifiée et connexion Apple iCloud/CalDAV. Synchronisation bidirectionnelle selon les droits et les types d’événements pris en charge.
+- Copie de boîtes IMAP avec imapsync, découverte des dossiers, simulation obligatoire, filtres, historique et miroir optionnel protégé (destination uniquement).
+- Magasin local de messages chiffrés, coffre d’identifiants, mot de passe principal facultatif, blocage des contenus distants, confirmation des liens et sauvegarde/restauration.
+- Logos fournisseurs ou icônes de compte personnalisées, thèmes clair/sombre, interface FR/EN et Node.js embarqué. Aucun abonnement ni compte cloud LibraMail.
+
+**Compatibilité :** Gmail utilise un mot de passe d’application si Google l’autorise. L’autorisation OAuth2 de Google Calendar est distincte du courrier Gmail ; un client OAuth de bureau fourni par l’utilisateur est nécessaire pour Calendar. Outlook, Hotmail, Live et Microsoft 365 ne sont pas pris en charge pour le courrier en 0.7.0. macOS reste expérimental.
+
+**Documentation :** [Guide utilisateur officiel en français (PDF)](docs/DEX_LibraMail_0.7.0.pdf) · 42 pages, 21 illustrations.
 
 ## Confidentialité
 
-LibraMail conserve localement les comptes, les paramètres, l'index SQLite et
-les messages téléchargés. Sur macOS, les données sont dans
-`~/Library/Application Support/LibraMail/data` ; sur Linux et Windows, dans le
-dossier local `data/`. Les compilations publiques GitHub sont produites sans
-données personnelles. LibraMail n'utilise ni compte cloud propre ni télémétrie.
+Les messages et paramètres sont stockés localement : `data/` en portable, `~/.local/share/libramail/data/` (ou `$XDG_DATA_HOME/libramail/data/`) en DEB et `~/Library/Application Support/LibraMail/data/` sous macOS. Les mots de passe sont protégés par le coffre système ou le mot de passe principal facultatif. Les sauvegardes n’exportent pas les mots de passe des comptes ; le mot de passe de récupération protège la clé nécessaire à la lecture des messages chiffrés sur un autre ordinateur. Le ZIP n’est pas nécessairement entièrement chiffré. Le chiffrement du disque est recommandé.
 
-**Ne publiez jamais le dossier `data/` ni une compilation privée créée avec
-`--with-data`.** Ils peuvent contenir les identifiants des comptes et les
-messages complets.
+Les paquets publics ne contiennent aucune donnée personnelle. LibraMail n’utilise ni compte cloud propre ni télémétrie. **Ne publiez jamais `data/`, les journaux non anonymisés, les sauvegardes personnelles ou une compilation privée `--with-data`.**
 
 ## Téléchargement
 
-Les [publications GitHub](https://github.com/technifree/LibraMail/releases)
-contiennent Linux portable et Debian (`.deb`), Windows portable et, à partir
-de la 0.6.3, deux paquets macOS expérimentaux pour Intel et Apple Silicon.
+[Téléchargements officiels](https://github.com/technifree/LibraMail/releases). Choisissez l’architecture, vérifiez les empreintes SHA-256 fournies et sauvegardez vos données avant toute mise à niveau.
 
-### Linux
+### Linux portable (x86_64)
 
-Décompressez l'archive puis lancez :
+Décompressez l’archive complète dans un dossier accessible en écriture puis lancez :
 
 ```bash
-chmod +x libramail libramail-app runtime/node/bin/node
 ./check_portable.sh
 ./libramail
 ```
 
-L'interface graphique utilise les bibliothèques GTK/WebKitGTK fournies par la
-distribution Linux.
+GTK/WebKitGTK est requis. Si les permissions d’exécution ont été perdues, vérifiez l’archive et privilégiez le TAR.GZ. Lancez depuis votre session graphique habituelle, sans sudo.
 
-### Windows
+### Linux DEB (amd64)
 
-Décompressez l'archive puis double-cliquez sur `LibraMail.exe`.
-Le runtime Node.js est embarqué ; la fenêtre Neutralino nécessite Microsoft Edge WebView2.
+```bash
+sudo apt install ./libramail_0.7.0_amd64.deb
+```
+
+Démarrez depuis le menu des applications ou avec `libramail`, sans sudo. APT gère les dépendances système.
+
+### Windows (x86_64)
+
+Décompressez l’archive complète puis double-cliquez sur `LibraMail.exe`. Le runtime Node.js est embarqué ; Microsoft Edge WebView2 est requis.
 
 ### macOS (expérimental)
 
-Choisissez l'archive ZIP adaptée au Mac (`x86_64` pour Intel, `arm64` pour Apple Silicon),
-décompressez `LibraMail.app` et placez-la dans Applications. Ces paquets sont
-**non signés, non notarisés et non validés graphiquement sur un Mac physique** :
-Gatekeeper peut en bloquer le lancement. Utilisez d'abord des comptes de test.
-Consultez la [documentation macOS](docs/MACOS_PREVIEW.md).
+Choisissez le ZIP Intel x86_64 ou Apple Silicon arm64 contenant `LibraMail.app`. Paquets non signés Developer ID et non notarisés. Ne désactivez pas Gatekeeper. Voir la [préversion macOS](docs/MACOS_PREVIEW.md).
+
+**Mise à niveau :** conservez l’ancien profil et une sauvegarde vérifiée jusqu’au contrôle des données, des identifiants et des fonctions. Le lancement DEB et la migration depuis la 0.6.4 ne sont pas entièrement qualifiés ; les essais manuels Windows sont partiels. Voir le [guide utilisateur](docs/DEX_LibraMail_0.7.0.pdf) pour les procédures et limitations.
 
 ## Compilation depuis les sources
 
@@ -251,4 +245,4 @@ Le mode d'emploi détaillé se trouve dans
 
 LibraMail est distribué sous [licence MIT](LICENSE).
 
-_Last documentation update / Dernière mise à jour : 2026-11-24._
+_Last documentation update / Dernière mise à jour : 2026-11-29._

@@ -2,7 +2,7 @@
 
 **Status:** experimental. For 0.6.3 and later, the official GitHub Release may contain clearly labeled **experimental** macOS assets, in addition to stable Linux and Windows packages. macOS is not declared stable until real-device and Apple signing/notarization qualification.
 
-**Statut :** expérimental. La Release GitHub 0.6.3 peut inclure des ZIP macOS explicitement marqués **-experimental**, à côté des paquets Linux et Windows. Il ne s'agit pas d'une version Mac stable tant que les essais réels, la signature et la notarisation ne sont pas effectués.
+**Statut :** expérimental. La Release GitHub 0.7.0 peut inclure des ZIP macOS explicitement marqués **-experimental**, à côté des paquets Linux et Windows. Il ne s'agit pas d'une version Mac stable tant que les essais réels, la signature et la notarisation ne sont pas effectués.
 
 ## Intended targets / Plateformes prévues
 
@@ -32,23 +32,23 @@ gh variable set IMAPSYNC_MACOS_X64_SHA256 \
 
 ## Launch preview workflow / Lancer les tests
 
-Do not merge this experimental workflow into `master` just to launch its first test. GitHub requires a workflow to be present on the default branch before `workflow_dispatch` works. For the **first qualification**, pushing the `dev-0.6.3` branch automatically starts the separate preview pipeline, without publishing a Release:
+Do not merge this experimental workflow into `master` just to launch its first test. GitHub requires a workflow to be present on the default branch before `workflow_dispatch` works. For the **0.7.0 qualification**, pushing the `dev-0.7.0` branch automatically starts the separate preview pipeline, without publishing a Release:
 
 ```bash
-# From the local dev-0.6.3 branch, after the preflight tests and commit:
-git push -u origin dev-0.6.3
-gh run list --workflow macos-preview.yml --branch dev-0.6.3 --limit 5
+# From the local dev-0.7.0 branch, after the preflight tests and commit:
+git push -u origin dev-0.7.0
+gh run list --workflow macos-preview.yml --branch dev-0.7.0 --limit 5
 ```
 
 Before pushing, set the Intel imapsync checksum with `gh variable set IMAPSYNC_MACOS_X64_SHA256` as shown above. If it is absent, the Intel job deliberately fails. Retrieve failure logs with:
 
 ```bash
-gh run list --workflow macos-preview.yml --branch dev-0.6.3 --limit 1 \
+gh run list --workflow macos-preview.yml --branch dev-0.7.0 --limit 1 \
   --json databaseId --jq '.[0].databaseId'
 # Then: gh run view <RUN_ID> --log-failed
 ```
 
-**Only after** this workflow has been merged to the default branch is manual dispatch with `gh workflow run macos-preview.yml --ref master` possible. The preview workflow itself does not publish GitHub Releases. When ready for a 0.6.3 release, merge the tested development branch into `master` and use the separate publication workflow (see `docs/PUBLISHING.md`). The preview pipeline creates an artifact **only after** the embedded runtime and native packages pass checks.
+**Only after** this workflow has been merged to the default branch is manual dispatch with `gh workflow run macos-preview.yml --ref master` possible. The preview workflow itself does not publish GitHub Releases. When ready for the 0.7.0 release, merge the tested development branch into `master` and use the separate publication workflow (see `docs/PUBLISHING.md`). The preview pipeline creates an artifact **only after** the embedded runtime and native packages pass checks.
 
 ## Validation before official release
 
@@ -56,7 +56,7 @@ gh run list --workflow macos-preview.yml --branch dev-0.6.3 --limit 1 \
 2. Check that `~/Library/Application Support/LibraMail/data` is writable and that no state is written into `/Applications/LibraMail.app`.
 3. Verify a complete migration IMAP simulation (no deletion), and check that `imapsync` runs independently of Homebrew/CPAN on user machines.
 4. Test mail read state and navigation, calendar, backups, clean exit, and reopened sessions.
-5. Set up Developer ID signing and Apple notarization before distributing publicly; **do not** advise users to disable Gatekeeper globally.
+5. Set up Developer ID signing and Apple notarization before declaring macOS stable; **do not** advise users to disable Gatekeeper globally.
 
 A compiled artifact alone does not establish a production-ready macOS application.
 
@@ -77,3 +77,9 @@ The tests **do not** exercise the graphical window, Gatekeeper, notarization, re
 `release.yml` runs native macOS builds for **both** architectures after source verification, with the same mandatory smoke tests as this preview pipeline. Archives are renamed with `-experimental` and given matching SHA-256 checksum files. A failing macOS job prevents publication of the entire Release; legacy 0.6.2 tags are exempt. The local `release.sh` refuses to tag the development branch.
 
 Le workflow de publication vérifie **les deux** architectures macOS. Les ZIP expérimentaux possèdent une empreinte SHA-256 et restent non signés et non notarisés. Si l'un des deux tests Mac échoue, la Release n'est pas publiée.
+
+## Qualification 0.7.0 — 29 November 2026 / 29 novembre 2026
+
+[CI run 46241050470](https://github.com/technifree/LibraMail/actions/runs/46241050470): both native builds and engine smoke tests passed (imapsync, SQLite, authenticated RPC, clean shutdown and isolated data); both ZIP integrity checks and SHA-256 checks passed after download. GUI, real mail accounts and Gatekeeper are still unqualified.
+
+Les deux builds et les tests natifs du moteur ont réussi, de même que les contrôles ZIP/SHA-256. Les essais graphiques, les comptes réels et Gatekeeper restent à qualifier. Les paquets restent expérimentaux.

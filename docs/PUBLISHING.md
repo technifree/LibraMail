@@ -42,8 +42,8 @@ these settings may be changed with `GITHUB_OWNER`, `REPO_NAME`, `VISIBILITY`.
 2. Update the local version and generate the bilingual README and release notes:
 
    ```bash
-   python3 tools/set_version.py 0.6.4
-   ./github.sh notes 0.6.4
+   python3 tools/set_version.py 0.7.0
+   ./github.sh notes 0.7.0
    ./github.sh check
    ```
 
@@ -58,7 +58,7 @@ these settings may be changed with `GITHUB_OWNER`, `REPO_NAME`, `VISIBILITY`.
    git status --short
    git add README.md CHANGELOG.md .github/release-notes.md VERSION
    # Also stage and commit your tested application source changes.
-   git commit -m "Prepare LibraMail 0.6.4"
+   git commit -m "Prepare LibraMail 0.7.0"
    ```
 
    `./github.sh check` validates documentation consistency and runs the tests.
@@ -67,7 +67,7 @@ these settings may be changed with `GITHUB_OWNER`, `REPO_NAME`, `VISIBILITY`.
 ## Publish a release
 
 ```bash
-./github.sh release 0.6.4
+./github.sh release 0.7.0
 ```
 
 `release` requires a clean Git working tree, the `master` branch and an authenticated `gh` session.
@@ -138,8 +138,8 @@ La configuration initiale peut être adaptée avec les variables `GITHUB_OWNER`,
 2. Actualiser les documents et contrôler la version :
 
    ```bash
-   python3 tools/set_version.py 0.6.4
-   ./github.sh notes 0.6.4
+   python3 tools/set_version.py 0.7.0
+   ./github.sh notes 0.7.0
    ./github.sh check
    ```
 
@@ -154,7 +154,7 @@ La configuration initiale peut être adaptée avec les variables `GITHUB_OWNER`,
    git status --short
    git add README.md CHANGELOG.md .github/release-notes.md VERSION
    # Ajouter également les fichiers applicatifs vérifiés.
-   git commit -m "Préparer LibraMail 0.6.4"
+   git commit -m "Préparer LibraMail 0.7.0"
    ```
 
    Le contrôle `check` bloque les notes obsolètes et vérifie la cohérence du
@@ -163,7 +163,7 @@ La configuration initiale peut être adaptée avec les variables `GITHUB_OWNER`,
 ## Publier la version
 
 ```bash
-./github.sh release 0.6.4
+./github.sh release 0.7.0
 ```
 
 Le script refuse une branche autre que `master`, les modifications locales non validées et les tags existants.
@@ -259,12 +259,12 @@ must pass their automated smoke tests before publication. These packages
 remain **experimental, unsigned and unnotarized**; the graphical application
 has not been validated on physical Macs. See [MACOS_PREVIEW.md](MACOS_PREVIEW.md).
 
-## Validation avant publication de la 0.6.4 / Before publishing 0.6.4
+## Validation avant publication de la 0.7.0 / Before publishing 0.7.0
 
-- Valider en conditions réelles la rédaction d'un message avec plusieurs pièces jointes, son transfert et un brouillon contenant des fichiers joints.
-- Vérifier `./github.sh check`, les workflows `Verify sources` et les constructions macOS expérimentales sur `dev-0.6.4`.
-- Vérifier les variables de construction `IMAPSYNC_WINDOWS_ZIP_SHA256` et `IMAPSYNC_MACOS_X64_SHA256` avant la Release.
-- Fusionner `dev-0.6.4` dans `master` sans modifier ni déplacer le tag de la 0.6.3.
-- Exécuter `./github.sh release 0.6.4` **uniquement sur `master`** après validation des workflows. La commande crée un tag et déclenche une publication publique.
-- Mettre à jour la date des notes avec `python3 tools/prepare_v064_release.py --date AAAA-MM-JJ` si la publication a lieu après le 10 novembre 2026.
-- Conserver la mention **expérimental** pour les deux versions macOS, non signées et non notarisées.
+- Vérifier le [guide utilisateur PDF](DEX_LibraMail_0.7.0.pdf), le CHANGELOG FR/EN et les notes générées ; mettre à jour la date de la première entrée 0.7.0 si la publication est reportée, puis exécuter `./github.sh notes 0.7.0`.
+- Terminer ou arbitrer explicitement les réserves de qualification DEB, migration et Windows consignées dans [CHANTIER_0.7.0.md](CHANTIER_0.7.0.md). Une compilation réussie ne valide pas toutes les fonctions.
+- Exécuter `./github.sh check`, vérifier les workflows de la branche `dev-0.7.0` et les deux builds macOS expérimentaux. Vérifier les variables `IMAPSYNC_WINDOWS_ZIP_SHA256` et `IMAPSYNC_MACOS_X64_SHA256`.
+- Après décision de publication, fusionner la branche validée dans `master`, sans modifier les tags existants. Exécuter `./github.sh release 0.7.0` **uniquement sur master** avec un arbre propre. Les deux jobs Mac doivent réussir ; conserver la mention expérimental et les limites de signature/notarisation.
+- Vérifier la Release, les fichiers et leurs empreintes. Le guide PDF est versionné dans `docs/` et lié dans les notes ; il n’est pas automatiquement ajouté aux assets par ce workflow. L’annonce Technifree vient après la publication réussie.
+
+English: review the guide and bilingual changelog, resolve or explicitly accept the remaining DEB/migration/Windows qualification gaps, run the preflight and CI, and publish only from a clean `master` after approval. Keep macOS experimental; verify all release assets and checksums before announcing the release.
