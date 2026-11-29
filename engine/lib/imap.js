@@ -5,6 +5,7 @@
  */
 'use strict';
 const { ImapFlow } = require('imapflow');
+const gmailPolicy = require('./mail_gmail_policy');
 const mailAuth = require('./mail_auth'); // LibraMail 0.5.1 — socle d'authentification mail
 const { simpleParser } = require('mailparser');
 const db = require('./db');
@@ -1009,7 +1010,8 @@ async function listFolders(account, { signal = null, requireStartTls = false } =
 }
 
 async function resolveFolderMap(account, options = {}) {
-  return buildFolderMap(await listFolders(account, options));
+  const folders = await listFolders(account, options);
+  return gmailPolicy.isGmailImap(account) ? gmailPolicy.folderMap(folders) : buildFolderMap(folders);
 }
 
 async function serverAction(account, folder, uid, action) {
@@ -1065,7 +1067,7 @@ async function setSeenUids(account, folder, uids, value = true) {
 
   return unique.length;
 }
-async function moveUids(account, sourceFolder, uids, targetFolder) {
+async function moveUids(account, sourceFolder, uids, targetFolder, { expectedUidValidity } = {}) {
   const unique = [...new Set((uids || []).map(Number).filter(Number.isInteger))];
   if (!account || !sourceFolder || !targetFolder || !unique.length) return 0;
   const client = makeClient(account);
@@ -1073,7 +1075,11 @@ async function moveUids(account, sourceFolder, uids, targetFolder) {
   try {
     const lock = await client.getMailboxLock(sourceFolder);
     try {
-      await client.messageMove(unique.join(','), targetFolder, { uid: true });
+      if (expectedUidValidity !== undefined && (!Number.isSafeInteger(expectedUidValidity) || expectedUidValidity <= 0 || Number(client.mailbox?.uidValidity) !== expectedUidValidity)) {
+        throw new Error('SENDER_SELECTION_CHANGED');
+      }
+      const moved = await client.messageMove(unique.join(','), targetFolder, { uid: true });
+      if (expectedUidValidity !== undefined && moved === false) throw new Error('SENDER_MOVE_FAILED');
     } finally {
       lock.release();
     }
@@ -1138,6 +1144,8 @@ async function appendSentCopy(account, folder, raw, messageId = null) {
       }
     }
     if (exists.length) return { appended: false, reason: 'already-present' };
+    // Google SMTP saves its own copy. A search miss may simply be a delay.
+    if (gmailPolicy.serverStoresSent(account)) return { appended: false, reason: 'server-managed' };
     await client.append(folder, raw, ['\\Seen'], new Date());
     return { appended: true };
   } finally {

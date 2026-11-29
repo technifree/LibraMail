@@ -9,12 +9,12 @@ function cleanError(error) {
 }
 
 function isReadableCalendar(calendar = {}) {
-  if (calendar.readable === false) return false;
+  if (calendar.deleted || calendar.readable === false) return false;
   if (calendar.readable === true) return true;
   return READABLE_ROLES.has(String(calendar.accessRole || ''));
 }
 
-function createGoogleCalendarSyncEngine({ db, client, now = () => Date.now(), onProgress = null } = {}) {
+function createGoogleCalendarSyncEngine({ db, client, now = () => Date.now(), onProgress = null, assertActive = () => {} } = {}) {
   if (!db || typeof db.getCalendarConnection !== 'function') {
     throw new Error('Stockage calendrier requis');
   }
@@ -27,7 +27,29 @@ function createGoogleCalendarSyncEngine({ db, client, now = () => Date.now(), on
     try { onProgress(data || {}); } catch {}
   };
 
+  function connectionFor(id) {
+    assertActive();
+    const connection = db.getCalendarConnection(id);
+    if (!connection || connection.provider !== 'google' || !connection.enabled) throw new Error('Connexion Google Calendar indisponible');
+    return connection;
+  }
+
+  async function discover(connectionId, options = {}) {
+    const connection = connectionFor(connectionId);
+    const result = await client.listCalendars();
+    assertActive();
+    if (!Array.isArray(result?.items) || result.items.some(item => !item || typeof item.remoteId !== 'string' || !item.remoteId.trim() || item.remoteId.length > 2000 || /[\r\n]/.test(item.remoteId)) || new Set(result.items.map(item => item.remoteId)).size !== result.items.length) {
+      throw new Error('Liste Google Calendar incomplète ou invalide');
+    }
+    const readable = result.items.filter(isReadableCalendar);
+    return { result, readable, discovery: db.syncCalendarRemoteCalendars(connection.id, readable, options) };
+  }
+
   async function syncRemoteCalendar(remoteCalendar) {
+    connectionFor(remoteCalendar?.connectionId);
+    const current = db.getCalendarRemoteCalendar(remoteCalendar.id);
+    if (!current || current.connectionId !== remoteCalendar.connectionId || !current.selected || !isReadableCalendar(current)) throw new Error('Calendrier Google indisponible');
+    remoteCalendar = current;
     const startedAt = Math.max(0, Number(now()) || Date.now());
     let syncToken = String(remoteCalendar?.syncToken || '');
     let fullSyncReset = false;
@@ -39,6 +61,7 @@ function createGoogleCalendarSyncEngine({ db, client, now = () => Date.now(), on
         syncToken,
       });
     } catch (error) {
+      assertActive();
       if (!(error instanceof calendarGoogle.GoogleCalendarApiError)
           || !error.fullSyncRequired
           || !syncToken) {
@@ -66,6 +89,7 @@ function createGoogleCalendarSyncEngine({ db, client, now = () => Date.now(), on
           syncToken: '',
         });
       } catch (retryError) {
+        assertActive();
         db.updateCalendarRemoteCalendarSync(remoteCalendar.id, {
           syncToken: '',
           lastSyncAt: startedAt,
@@ -76,7 +100,31 @@ function createGoogleCalendarSyncEngine({ db, client, now = () => Date.now(), on
       }
     }
 
-    const applied = db.syncCalendarRemoteEvents(remoteCalendar.id, changes.items || [], {
+    assertActive();
+    // Do not expose event contents or tokens in sync diagnostics. A valid
+    // JavaScript timestamp can be negative (before the Unix epoch) or zero.
+    let invalid = '';
+    if (!Array.isArray(changes?.items)) invalid = 'liste absente';
+    else if (!String(changes.nextSyncToken || '').trim()) invalid = 'jeton de synchronisation absent';
+    else if (changes.fullSync !== !syncToken) invalid = 'mode de synchronisation incohérent';
+    else {
+      for (const item of changes.items) {
+        if (!item || typeof item.remoteEventId !== 'string' || !item.remoteEventId.trim() || item.remoteEventId.length > 2000 || /[\r\n]/.test(item.remoteEventId)) {
+          invalid = 'identifiant de rendez-vous invalide'; break;
+        }
+        if (item.deleted) continue;
+        if (!String(item.title || '').trim()) { invalid = 'titre absent'; break; }
+        if (!Number.isFinite(item.startAt) || !Number.isFinite(item.endAt) || item.endAt <= item.startAt) {
+          invalid = 'dates de rendez-vous invalides'; break;
+        }
+      }
+    }
+    if (invalid) {
+      const message = `Réponse Google Calendar incomplète (${invalid})`;
+      db.updateCalendarRemoteCalendarSync(remoteCalendar.id, {lastStatus:'error', lastError:message});
+      throw new Error(message);
+    }
+    const applied = db.syncCalendarRemoteEvents(remoteCalendar.id, changes.items, {
       fullSync: Boolean(changes.fullSync || fullSyncReset),
     });
     const finishedAt = Math.max(startedAt, Number(now()) || Date.now());
@@ -107,8 +155,9 @@ function createGoogleCalendarSyncEngine({ db, client, now = () => Date.now(), on
     const discoveryStartedAt = Math.max(0, Number(now()) || Date.now());
     progress({ phase: 'discovery-start', elapsedMs: 0 });
     try {
-      discovered = await client.listCalendars();
+      discovered = await discover(connection.id);
     } catch (error) {
+      assertActive();
       db.updateCalendarConnectionSync(connection.id, {
         lastSyncAt: Math.max(0, Number(now()) || Date.now()),
         lastStatus: 'error',
@@ -119,13 +168,12 @@ function createGoogleCalendarSyncEngine({ db, client, now = () => Date.now(), on
 
     const discoveryFinishedAt = Math.max(discoveryStartedAt, Number(now()) || Date.now());
     const discoveryMs = discoveryFinishedAt - discoveryStartedAt;
-    const readable = (discovered?.items || []).filter(isReadableCalendar);
+    const { result: listing, readable, discovery } = discovered;
     progress({
       phase: 'discovery-done', phaseMs: discoveryMs,
-      discoveredCalendars: (discovered?.items || []).length,
+      discoveredCalendars: listing.items.length,
       readableCalendars: readable.length,
     });
-    const discovery = db.syncCalendarRemoteCalendars(connection.id, readable);
     const calendars = db.listCalendarRemoteCalendars({
       connectionId: connection.id,
       selectedOnly: true,
@@ -170,6 +218,7 @@ function createGoogleCalendarSyncEngine({ db, client, now = () => Date.now(), on
           fullSync: Boolean(result.fullSync),
         });
       } catch (error) {
+        assertActive();
         const calendarMs = Math.max(0, (Number(now()) || Date.now()) - calendarStartedAt);
         calendarTimings.push({ ms: calendarMs, ok: false, fullSync: false });
         progress({
@@ -189,6 +238,7 @@ function createGoogleCalendarSyncEngine({ db, client, now = () => Date.now(), on
       }
     }
 
+    assertActive();
     const finishedAt = Math.max(0, Number(now()) || Date.now());
     const successes = results.length;
     const status = errors.length ? (successes ? 'partial' : 'error') : 'ok';
@@ -231,7 +281,7 @@ function createGoogleCalendarSyncEngine({ db, client, now = () => Date.now(), on
     };
   }
 
-  return { syncRemoteCalendar, syncConnection };
+  return { syncRemoteCalendar, syncConnection, rediscover: async id => (await discover(id, { preserveMissing:true, newDisabled:true })).discovery };
 }
 
 module.exports = {

@@ -16,11 +16,27 @@
     filterAccountId: '',
     subscriptions: [],
     editingSubscriptionId: null,
+    caldavCalendars: [],
+    caldavConnections: [],
+    caldavDiscovered: [],
+    caldavSetupGeneration: 0,
+    caldavSetupBusy: false,
+    caldavPasswordEdit: null,
+    caldavLoadSequence: 0,
+    editingCalDav: null,
+    caldavOperationId: '',
+    caldavWriteBusy: false,
+    caldavWriteBlocked: false,
     googleConnections: [],
+    googleSyncAllBusy: false,
     googleCalendars: {},
     googleOAuthFlowId: '',
+    googleOAuthBusy: false,
+    googleCredentialImporting: false,
+    googleManagedClient: false,
     googleOAuthPollTimer: null,
     googleMock: { enabled: false, connected: false, connectionId: null, mock: null },
+    editingGoogleEtag: null,
     editingRemoteEvent: false,
     editingRemoteWritable: false,
     summaryTimer: null,
@@ -121,6 +137,23 @@
     const account = App.accounts.find(item => String(item.id) === String(accountId));
     return account?.displayName || account?.email || t('planner.localCalendar');
   }
+  // A remote event has no mail account_id. Never label it as local.
+  function eventSourceLabel(event) {
+    if (event.remoteCalendarId) {
+      const connection = state.caldavConnections.find(c => Number(c.id) === Number(event.remoteCalendarConnectionId));
+      const type = caldavEvent(event)
+        ? t(connection?.provider === 'icloud' ? 'planner.caldavApple' : 'planner.caldavGeneric')
+        : t('planner.googleCalendar');
+      return [event.remoteCalendarName, type].filter(Boolean).join(' · ');
+    }
+    if (event.subscriptionId || event.subscriptionName) {
+      return [event.subscriptionName, 'ICS'].filter(Boolean).join(' · ');
+    }
+    return accountLabel(event.accountId);
+  }
+  function eventDetailLabel(event) {
+    return [event.categoryName, eventSourceLabel(event), event.location].filter(Boolean).join(' · ');
+  }
   function googleWritableRole(role = '') {
     return ['owner', 'writer', 'writerWithoutPrivateAccess'].includes(String(role || ''));
   }
@@ -141,6 +174,46 @@
     const match = String(value || '').match(/^google:(\d+)$/);
     return match ? Number(match[1]) : null;
   }
+  function caldavTargetId(value = document.getElementById('planner-account')?.value || '') {
+    const match = String(value || '').match(/^caldav:([1-9]\d*)$/);
+    return match && Number.isSafeInteger(Number(match[1])) ? Number(match[1]) : null;
+  }
+  function caldavEvent(event) {
+    return Boolean(event?.remoteCalendarId && (
+      /^caldav-/.test(String(event.remoteCalendarAccessRole || '')) ||
+      state.caldavCalendars.some(calendar => Number(calendar.id) === Number(event.remoteCalendarId))
+    ));
+  }
+  function writableCalDavCalendars() {
+    return state.caldavCalendars.filter(calendar => calendar.enabled && calendar.selected && calendar.accessRole === 'caldav-readWrite');
+  }
+  async function loadCalDavConnections() {
+    const sequence = ++state.caldavLoadSequence;
+    try {
+      const connections = (await App.rpc('calendar.connections.list') || []).filter(c => ['icloud', 'caldav'].includes(c.provider));
+      const lists = await Promise.all(connections.map(async connection => (await App.rpc('calendar.remoteCalendars.list', { connectionId: connection.id, includeCachedCount:true }) || [])
+        .filter(calendar => Number(calendar.connectionId) === Number(connection.id))
+        .map(calendar => ({ ...calendar, enabled: connection.enabled === true, connectionLabel: connection.displayName || connection.email || t('planner.caldavCalendar') }))));
+      if (sequence !== state.caldavLoadSequence) return;
+      state.caldavCalendars = lists.flat();
+      state.caldavConnections = connections;
+    } catch (_) {
+      if (sequence !== state.caldavLoadSequence) return;
+      state.caldavConnections = [];
+      state.caldavCalendars = []; // fail closed; never replace an explicit remote target with local
+    }
+    populateAccountSelects();
+    renderCalDavConnections();
+  }
+  function ensureRemoteEditorOption(value, name) {
+    const editor = document.getElementById('planner-account');
+    if (!editor || !value || [...editor.options].some(option => option.value === value)) return;
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = name || t('planner.caldavCalendar');
+    option.disabled = true;
+    editor.appendChild(option);
+  }
   function sortedEvents(events) {
     return [...events].sort((a, b) => Number(b.allDay) - Number(a.allDay) || Number(a.startAt) - Number(b.startAt) || String(a.title).localeCompare(String(b.title), locale()));
   }
@@ -157,12 +230,16 @@
     const editor = document.getElementById('planner-account');
     if (editor) {
       const current = editor.value || '';
+      const currentLabel = editor.selectedOptions?.[0]?.textContent || '';
       const google = writableGoogleCalendars();
+      const caldav = writableCalDavCalendars();
       editor.innerHTML = [
         `<option value="">${esc(t('planner.localCalendar'))}</option>`,
         ...App.accounts.map(account => `<option value="${esc(account.id)}">${esc(account.displayName || account.email)}</option>`),
         google.length ? `<optgroup label="${esc(t('planner.googleCalendar'))}">${google.map(calendar => `<option value="google:${Number(calendar.id)}">${esc(calendar.name || calendar.remoteId)} · ${esc(calendar.connectionLabel)}</option>`).join('')}</optgroup>` : '',
+        caldav.length ? `<optgroup label="${esc(t('planner.caldavCalendar'))}">${caldav.map(calendar => `<option value="caldav:${Number(calendar.id)}">${esc(calendar.name || t('planner.caldavCalendar'))} · ${esc(calendar.connectionLabel)}</option>`).join('')}</optgroup>` : '',
       ].join('');
+      if (/^(?:caldav|google):\d+$/.test(current)) ensureRemoteEditorOption(current, currentLabel);
       if ([...editor.options].some(option => option.value === current)) editor.value = current;
     }
   }
@@ -460,7 +537,7 @@
     list.innerHTML = events.map(event => `
       <button class="planner-day-event" type="button" data-planner-day-event="${Number(event.id)}" style="--event-color:${esc(eventColor(event))}">
         <span class="planner-day-event-time">${esc(eventLabel(event))}</span>
-        <span class="planner-day-event-main"><strong>${eventCategoryIcon(event)}${eventAttachmentIcon(event)}${esc(event.title)}</strong><small>${esc(event.categoryName || accountLabel(event.accountId))}${event.location ? ` · ${esc(event.location)}` : ''}</small></span>
+        <span class="planner-day-event-main"><strong>${eventCategoryIcon(event)}${eventAttachmentIcon(event)}${esc(event.title)}</strong><small>${esc(eventDetailLabel(event))}</small></span>
         <i class="fa-solid fa-chevron-right"></i>
       </button>`).join('');
     list.querySelectorAll('[data-planner-day-event]').forEach(button => {
@@ -653,6 +730,11 @@
   }
 
   function closeEditor() {
+    if (state.caldavWriteBusy) return;
+    state.editingCalDav = null;
+    state.editingGoogleEtag = null;
+    state.caldavOperationId = '';
+    state.caldavWriteBlocked = false;
     document.getElementById('planner-editor')?.classList.add('hidden');
     const error = document.getElementById('planner-form-error');
     if (error) error.textContent = '';
@@ -673,44 +755,59 @@
     document.getElementById('planner-end-time').value = timeValue(end);
   }
 
-  function renderGoogleEditorNotice({ remote = false, writable = false } = {}) {
+  function renderGoogleEditorNotice({ remote = false, writable = false, caldav = false } = {}) {
     const notice = document.getElementById('planner-remote-readonly');
     if (!notice) return;
     notice.classList.toggle('hidden', !remote);
     notice.classList.toggle('writable', remote && writable);
     const text = notice.querySelector('span');
-    if (text) text.textContent = t(writable ? 'planner.googleWritableEvent' : 'planner.googleReadOnlyEvent');
+    if (text) text.textContent = t(caldav
+      ? (writable ? 'planner.caldavWritableEvent' : 'planner.caldavReadOnlyEvent')
+      : (writable ? 'planner.googleWritableEvent' : 'planner.googleReadOnlyEvent'));
+    const icon = notice.querySelector('i');
+    if (icon) icon.className = caldav ? 'fa-solid fa-cloud' : 'fa-brands fa-google';
   }
 
   function syncEditorTargetMode({ clearPending = false } = {}) {
     if (state.editingRemoteEvent) return;
-    const remoteCalendarId = googleTargetId();
+    const caldavId = caldavTargetId();
+    const remoteCalendarId = googleTargetId() || caldavId;
     const remote = Boolean(remoteCalendarId);
+    const category = document.getElementById('planner-category');
+    if (category) category.disabled = Boolean(caldavId);
     const attachments = document.querySelector('#planner-editor .planner-attachments-section');
     const attach = document.getElementById('btn-planner-attachment-add');
     attachments?.classList.toggle('hidden', remote);
     attach?.classList.toggle('hidden', remote);
-    renderGoogleEditorNotice({ remote, writable: remote });
+    renderGoogleEditorNotice({ remote, writable: remote && (!caldavId || writableCalDavCalendars().some(c => Number(c.id) === caldavId)), caldav: Boolean(caldavId) });
     if (remote && clearPending && state.pendingAttachments.length) resetPlannerAttachments();
   }
 
   function setRemoteEditorMode(event = null) {
     const remote = Boolean(event?.remoteCalendarId);
-    const writable = remote && googleWritableRole(event?.remoteCalendarAccessRole);
+    const caldav = caldavEvent(event);
+    const writable = remote && (caldav
+      ? event.remoteCalendarAccessRole === 'caldav-readWrite' && /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(String(event.remoteEtag || '')) && !String(event.remoteEventId || '').includes('#') && Boolean(event.remoteEventId)
+      : googleWritableRole(event?.remoteCalendarAccessRole) && Boolean(event.remoteEtag));
     const readOnly = remote && !writable;
+    state.editingGoogleEtag = remote && !caldav ? String(event.remoteEtag || '') : null;
     state.editingRemoteEvent = remote;
     state.editingRemoteWritable = writable;
+    // Snapshot the ETag at opening; an automatic refresh must not replace it.
+    state.editingCalDav = caldav ? { id: Number(event.id), remoteCalendarId: Number(event.remoteCalendarId), expectedEtag: event.remoteEtag, startAt: Number(event.startAt), endAt: Number(event.endAt), allDay: Boolean(event.allDay) } : null;
+    state.caldavOperationId = '';
+    state.caldavWriteBlocked = false;
     const editor = document.getElementById('planner-editor');
     editor?.classList.toggle('remote-readonly', readOnly);
     editor?.classList.toggle('remote-writable', writable);
-    renderGoogleEditorNotice({ remote, writable });
+    renderGoogleEditorNotice({ remote, writable, caldav });
     [
       'planner-title', 'planner-category', 'planner-all-day',
       'planner-start-date', 'planner-start-time', 'planner-end-date', 'planner-end-time',
       'planner-location', 'planner-notes',
     ].forEach(id => {
       const element = document.getElementById(id);
-      if (element) element.disabled = readOnly;
+      if (element) element.disabled = readOnly || (caldav && id === 'planner-category');
     });
     const account = document.getElementById('planner-account');
     if (account) account.disabled = remote;
@@ -718,6 +815,8 @@
     const remove = document.getElementById('btn-planner-delete');
     const attach = document.getElementById('btn-planner-attachment-add');
     const attachments = document.querySelector('#planner-editor .planner-attachments-section');
+    if (save) save.disabled = readOnly;
+    if (remove) remove.disabled = readOnly;
     save?.classList.toggle('hidden', readOnly);
     remove?.classList.toggle('hidden', readOnly || !document.getElementById('planner-event-id')?.value);
     attach?.classList.toggle('hidden', remote);
@@ -725,6 +824,7 @@
   }
 
   function openNewEvent(date = state.selected, startMinutes = null) {
+    if (state.caldavWriteBusy) return;
     const day = startOfDay(date || new Date());
     document.getElementById('planner-event-id').value = '';
     document.getElementById('planner-editor-title').textContent = t('planner.newEvent');
@@ -753,13 +853,16 @@
   }
 
   function openEditor(event) {
+    if (state.caldavWriteBusy) return;
     const start = new Date(Number(event.startAt));
     let end = new Date(Number(event.endAt));
     if (event.allDay) end = addDays(end, -1);
     document.getElementById('planner-event-id').value = String(event.id);
     document.getElementById('planner-editor-title').textContent = t('planner.editEvent');
     document.getElementById('planner-title').value = event.title || '';
-    document.getElementById('planner-account').value = event.remoteCalendarId ? `google:${Number(event.remoteCalendarId)}` : (event.accountId || '');
+    const target = event.remoteCalendarId ? `${caldavEvent(event) ? 'caldav' : 'google'}:${Number(event.remoteCalendarId)}` : (event.accountId || '');
+    if (event.remoteCalendarId) ensureRemoteEditorOption(target, event.remoteCalendarName);
+    document.getElementById('planner-account').value = target;
     populateCategorySelect(event.categoryId || '');
     document.getElementById('planner-all-day').checked = Boolean(event.allDay);
     document.getElementById('planner-start-date').value = dateKey(start);
@@ -771,7 +874,7 @@
     state.pendingAttachments = [];
     state.editorAttachments = [];
     renderPlannerAttachments();
-    loadPlannerAttachments(event.id);
+    if (!caldavEvent(event)) loadPlannerAttachments(event.id);
     document.getElementById('planner-form-error').textContent = '';
     setRemoteEditorMode(event);
     if (!event.remoteCalendarId) document.getElementById('btn-planner-delete').classList.remove('hidden');
@@ -832,9 +935,95 @@
     };
   }
 
+  function caldavPayload() {
+    const { title, startAt, endAt, allDay, location, notes } = editorPayload();
+    const original = state.editingCalDav;
+    // The existing editor displays minutes, not seconds. Preserve untouched times.
+    const restore = (value, old, side) => !allDay && original && !original.allDay
+      && document.getElementById(`planner-${side}-date`).value === dateKey(old)
+      && document.getElementById(`planner-${side}-time`).value === timeValue(old) ? old : value;
+    return { title, startAt: restore(startAt, original?.startAt, 'start'), endAt: restore(endAt, original?.endAt, 'end'), allDay, location, notes };
+  }
+  function newCalDavOperationId() {
+    const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    const hex = [...bytes].map(n => n.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+  }
+  function caldavWriteMessage(error) {
+    const code = /^CalDAV: ([A-Z_]+)/.exec(String(error?.message || ''))?.[1];
+    if (code === 'CONFLICT') return ['planner.caldavConflict', true];
+    if (code === 'UNSUPPORTED_EVENT' || code === 'ETAG_REQUIRED') return ['planner.caldavUnsupported', true];
+    if (code === 'READ_ONLY' || code === 'INVALID_CONNECTION' || code === 'INVALID_SELECTION') return ['planner.caldavReadOnlyEvent', true];
+    if (code === 'SYNC_BUSY') return ['planner.caldavBusy', false];
+    if (code === 'INVALID_EVENT') return ['planner.caldavInvalidEvent', false];
+    if (code === 'AUTHENTICATION_FAILED' || code === 'CREDENTIALS_REQUIRED' || code === 'FORBIDDEN') return ['planner.caldavAuthorization', false];
+    // Unknown errors, disconnected RPC and WRITE_UNCERTAIN are not safe to retry blindly.
+    return ['planner.caldavUncertain', true];
+  }
+  async function caldavEditorAction(action) {
+    const errorElement = document.getElementById('planner-form-error');
+    if (state.caldavWriteBusy || state.caldavWriteBlocked) return;
+    const existing = state.editingCalDav;
+    const target = caldavTargetId();
+    const id = Number(document.getElementById('planner-event-id').value || 0) || null;
+    if ((id && (!existing || existing.id !== id || existing.remoteCalendarId !== target)) || (!id && existing)) {
+      errorElement.textContent = t('planner.caldavMoveUnsupported'); return;
+    }
+    if (!target || (existing && !state.editingRemoteWritable) || !writableCalDavCalendars().some(c => Number(c.id) === target)) {
+      errorElement.textContent = t('planner.caldavReadOnlyEvent'); return;
+    }
+    const params = { remoteCalendarId: target };
+    if (existing) Object.assign(params, { id: existing.id, expectedEtag: existing.expectedEtag });
+    if (action !== 'remove') {
+      try { params.event = caldavPayload(); } catch (error) { errorElement.textContent = error.message; return; }
+      if (!existing) {
+        try { state.caldavOperationId ||= newCalDavOperationId(); }
+        catch (_) { errorElement.textContent = t('planner.caldavUnavailable'); return; }
+        params.operationId = state.caldavOperationId;
+      }
+    } else params.confirmed = true; // only called after the existing confirmation dialog
+    state.caldavWriteBusy = true;
+    const controls = [...document.querySelectorAll('#planner-editor input, #planner-editor select, #planner-editor textarea, #planner-editor button')];
+    const disabled = controls.map(control => control.disabled);
+    controls.forEach(control => { control.disabled = true; });
+    let success = false;
+    try {
+      const result = await App.rpc(`calendar.caldav.event.${action}`, params);
+      if (action === 'remove') {
+        if (result?.removed !== true || Number(result.id) !== id) throw new Error('Unconfirmed CalDAV response');
+      } else {
+        const saved = result?.event;
+        if (!saved?.id || Number(saved.remoteCalendarId) !== target || !Number.isFinite(saved.startAt) || (existing && Number(saved.id) !== id)) throw new Error('Unconfirmed CalDAV response');
+        state.selected = startOfDay(new Date(saved.startAt));
+        state.anchor = startOfDay(state.selected);
+      }
+      success = true;
+    } catch (error) {
+      const [key, block] = caldavWriteMessage(error);
+      state.caldavWriteBlocked = block;
+      errorElement.textContent = t(key);
+    } finally {
+      controls.forEach((control, i) => { control.disabled = disabled[i]; });
+      state.caldavWriteBusy = false;
+    }
+    if (success) {
+      closeEditor();
+      await loadEvents();
+      App.status(t(action === 'remove' ? 'planner.deleted' : existing ? 'planner.updated' : 'planner.created'), 'success');
+    } else if (state.caldavWriteBlocked) {
+      document.getElementById('btn-planner-save').disabled = true;
+      document.getElementById('btn-planner-delete').disabled = true;
+      document.getElementById('planner-account').disabled = true;
+      // Keep the form and its contents. No automatic replay or conversion to a local event.
+    }
+  }
   async function saveEvent() {
+    if (state.caldavWriteBusy || state.caldavWriteBlocked) return;
     const errorElement = document.getElementById('planner-form-error');
     errorElement.textContent = '';
+    if (state.editingCalDav || caldavTargetId()) return caldavEditorAction(state.editingCalDav ? 'update' : 'create');
     if (state.editingRemoteEvent && !state.editingRemoteWritable) {
       errorElement.textContent = t('planner.googleReadOnlyEvent');
       return;
@@ -843,7 +1032,7 @@
     button.disabled = true;
     try {
       const id = Number(document.getElementById('planner-event-id').value || 0) || null;
-      const saved = await App.rpc('calendar.save', { id, event: editorPayload() });
+      const saved = await App.rpc('calendar.save', { id, event: editorPayload(), ...(state.editingGoogleEtag !== null ? {expectedEtag:state.editingGoogleEtag} : {}) });
       if (saved?.googleConflict) {
         await loadEvents();
         if (saved.googleRemoved) {
@@ -880,25 +1069,29 @@
   }
 
   async function deleteEvent() {
+    if (state.caldavWriteBusy || state.caldavWriteBlocked) return;
     if (state.editingRemoteEvent && !state.editingRemoteWritable) {
-      App.status(t('planner.googleReadOnlyEvent'), 'info');
+      App.status(t(state.editingCalDav ? 'planner.caldavReadOnlyEvent' : 'planner.googleReadOnlyEvent'), 'info');
       return;
     }
     const id = Number(document.getElementById('planner-event-id').value || 0);
     if (!id) return;
+    const openingCalDav = state.editingCalDav;
+    const openingGoogleEtag = state.editingGoogleEtag;
     const accepted = await plannerConfirm({
       title: t('planner.deleteTitle'),
       message: t('planner.deleteConfirm'),
       confirmLabel: t('planner.delete'),
       icon: 'fa-trash',
       danger: true,
-      note: state.editingRemoteEvent
+      note: state.editingCalDav ? t('planner.caldavDeleteNote') : state.editingRemoteEvent
         ? t('planner.googleDeleteNote')
         : t('planner.deleteNote'),
     });
-    if (!accepted) return;
+    if (!accepted || Number(document.getElementById('planner-event-id').value || 0) !== id || state.editingCalDav !== openingCalDav || state.editingGoogleEtag !== openingGoogleEtag) return;
+    if (state.editingCalDav) return caldavEditorAction('remove');
     try {
-      const result = await App.rpc('calendar.remove', { id });
+      const result = await App.rpc('calendar.remove', { id, ...(openingGoogleEtag !== null ? {expectedEtag:openingGoogleEtag} : {}) });
       if (result?.conflict) {
         await loadEvents();
         if (result.googleRemoved) {
@@ -941,11 +1134,9 @@
   }
 
   function paneEventHtml(event) {
-    const calendarSource = event.remoteCalendarName || event.subscriptionName || accountLabel(event.accountId);
-    const source = event.location ? `${calendarSource} · ${event.location}` : calendarSource;
     return `<button class="planner-main-event" type="button" data-planner-summary-event="${Number(event.id)}" style="--event-color:${esc(eventColor(event))}" title="${esc(event.title)}">
       <span class="planner-main-event-time">${esc(event.allDay ? t('planner.allDayShort') : formatTime(event.startAt))}</span>
-      <span class="planner-main-event-main"><strong>${eventCategoryIcon(event)}${eventAttachmentIcon(event)}${esc(event.title)}</strong><small>${esc(event.categoryName ? `${event.categoryName} · ${source}` : source)}</small></span>
+      <span class="planner-main-event-main"><strong>${eventCategoryIcon(event)}${eventAttachmentIcon(event)}${esc(event.title)}</strong><small>${esc(eventDetailLabel(event))}</small></span>
     </button>`;
   }
 
@@ -1127,6 +1318,7 @@
   }
 
   function googleRoleLabel(role = '') {
+    if (role === 'missing') return t('planner.caldavInactive');
     if (role === 'owner') return t('planner.googleRoleOwner');
     if (role === 'writer') return t('planner.googleRoleWriter');
     if (role === 'writerWithoutPrivateAccess') return t('planner.googleRoleWriterPrivate');
@@ -1138,6 +1330,7 @@
   }
 
   function setGoogleOAuthBusy(busy) {
+    state.googleOAuthBusy = Boolean(busy);
     const connect = document.getElementById('btn-planner-google-connect');
     const cancel = document.getElementById('btn-planner-google-cancel');
     const clientId = document.getElementById('planner-google-client-id');
@@ -1145,6 +1338,10 @@
     if (connect) connect.disabled = Boolean(busy);
     if (clientId) clientId.disabled = Boolean(busy);
     if (hint) hint.disabled = Boolean(busy);
+    const secret = document.getElementById('planner-google-client-secret');
+    const importButton = document.getElementById('btn-planner-google-import');
+    if (secret) secret.disabled = Boolean(busy);
+    if (importButton) importButton.disabled = Boolean(busy) || state.googleCredentialImporting;
     cancel?.classList.toggle('hidden', !busy);
   }
 
@@ -1160,14 +1357,20 @@
       const calendars = {};
       for (const connection of state.googleConnections) {
         calendars[connection.id] = await App.rpc('calendar.remoteCalendars.list', {
-          connectionId: connection.id,
+          connectionId: connection.id, includeCachedCount:true,
         }) || [];
       }
       state.googleCalendars = calendars;
       const clientId = document.getElementById('planner-google-client-id');
-      if (clientId && !clientId.value && state.googleConnections[0]?.oauthClientId) {
-        clientId.value = state.googleConnections[0].oauthClientId;
-      }
+      const managed = await App.rpc('calendar.google.oauth.config').catch(() => ({ clientId: '' }));
+      const managedId = String(managed?.clientId || '').trim();
+      state.googleManagedClient = Boolean(managedId);
+      if (managedId && clientId) clientId.value = managedId;
+      document.getElementById('planner-google-credential-tools')?.classList.toggle('hidden', Boolean(managedId));
+      document.querySelector('.planner-google-client-id')?.classList.toggle('hidden', Boolean(managedId));
+      document.querySelector('.planner-google-client-secret')?.classList.toggle('hidden', Boolean(managedId));
+      document.getElementById('planner-google-managed-help')?.classList.toggle('hidden', !managedId);
+      document.getElementById('planner-google-manual-help')?.classList.toggle('hidden', Boolean(managedId));
       renderGoogleConnections();
       populateAccountSelects();
     } catch (error) {
@@ -1179,6 +1382,8 @@
     const root = document.getElementById('planner-google-connections');
     const empty = document.getElementById('planner-google-empty');
     if (!root || !empty) return;
+    const syncAll = document.getElementById('btn-planner-google-sync-all');
+    if (syncAll) syncAll.disabled = state.googleSyncAllBusy || !state.googleConnections.some(connection => connection.enabled);
     empty.classList.toggle('hidden', state.googleConnections.length > 0);
     root.classList.toggle('hidden', state.googleConnections.length === 0);
     root.innerHTML = state.googleConnections.map(connection => {
@@ -1196,11 +1401,15 @@
           `<span class="planner-google-badge">${esc(googleRoleLabel(calendar.accessRole))}</span>`,
         ].filter(Boolean).join('');
         const name = calendar.name || calendar.remoteId;
-        return `<label class="planner-google-calendar-row">
-          <input type="checkbox" data-google-calendar-select="${Number(calendar.id)}" ${calendar.selected ? 'checked' : ''} aria-label="${esc(t('planner.googleCalendarEnable', { name }))}">
-          <span class="planner-google-calendar-name"><i class="planner-google-calendar-swatch" style="--calendar-color:${esc(color)}"></i><span title="${esc(name)}">${esc(name)}</span></span>
-          <span class="planner-google-calendar-badges">${badges}</span>
-        </label>`;
+        const available = connection.enabled && calendar.accessRole !== 'missing';
+        const count = Number.isSafeInteger(calendar.cachedEventCount) ? t('planner.caldavCachedCount',{count:calendar.cachedEventCount}) : '';
+        const status = !available || !calendar.selected ? t('planner.caldavInactive') : calendar.lastStatus === 'error' ? t('error') : calendar.lastSyncAt ? t('planner.lastSync',{date:formatLastSync(calendar.lastSyncAt)}) : t('planner.caldavNotSynced');
+        return `<div class="planner-caldav-calendar-row planner-caldav-managed-row">
+          <label><input type="checkbox" data-google-calendar-select="${Number(calendar.id)}" ${calendar.selected ? 'checked' : ''} aria-label="${esc(t('planner.googleCalendarEnable', { name }))}"><span title="${esc(name)}">${esc(name)}</span></label>
+          <input type="color" data-google-calendar-color="${Number(calendar.id)}" value="${esc(color)}" title="${esc(t('planner.caldavLocalColor'))}" aria-label="${esc(t('planner.caldavLocalColor'))}">
+          <button type="button" class="btn compact" data-google-calendar-sync="${Number(calendar.id)}" ${available && calendar.selected ? '' : 'disabled'} title="${esc(t('planner.caldavRefreshCalendar'))}" aria-label="${esc(t('planner.caldavRefreshCalendar'))}"><i class="fa-solid fa-rotate"></i></button>
+          <div class="planner-caldav-row-meta">${badges}${count ? `<small>${esc(count)}</small>` : ''}<small>${esc(status)}</small></div>
+        </div>`;
       }).join('') : `<div class="planner-google-empty"><i class="fa-regular fa-calendar-xmark"></i><span>${esc(t('planner.googleNoCalendars'))}</span></div>`;
       return `<div class="planner-google-connection" data-google-connection-id="${Number(connection.id)}">
         <div class="planner-google-connection-head">
@@ -1211,6 +1420,7 @@
           </div>
           <div class="planner-google-connection-actions">
             <button class="iconbtn" type="button" data-google-sync="${Number(connection.id)}" title="${esc(t('planner.googleSync'))}"><i class="fa-solid fa-rotate"></i></button>
+            <button class="iconbtn" type="button" data-google-rediscover="${Number(connection.id)}" ${connection.enabled ? '' : 'disabled'} title="${esc(t('planner.caldavRediscover'))}" aria-label="${esc(t('planner.caldavRediscover'))}"><i class="fa-solid fa-magnifying-glass"></i></button>
             <button class="iconbtn danger-hover" type="button" data-google-remove="${Number(connection.id)}" title="${esc(t('planner.googleDisconnect'))}"><i class="fa-solid fa-link-slash"></i></button>
           </div>
         </div>
@@ -1219,6 +1429,18 @@
     }).join('');
 
     root.querySelectorAll('[data-google-sync]').forEach(button => button.addEventListener('click', () => syncGoogleConnection(Number(button.dataset.googleSync), button)));
+    root.querySelectorAll('[data-google-calendar-sync]').forEach(el => el.addEventListener('click', () => googleManage(el, async () => {
+      const result = await App.rpc('calendar.google.syncCalendar',{id:Number(el.dataset.googleCalendarSync)});
+      return googleSyncMessage(result);
+    })));
+    root.querySelectorAll('[data-google-calendar-color]').forEach(el => el.addEventListener('change', () => googleManage(el, async () => {
+      await App.rpc('calendar.google.setColor',{id:Number(el.dataset.googleCalendarColor),color:el.value});
+      return t('planner.caldavSettingsSaved');
+    })));
+    root.querySelectorAll('[data-google-rediscover]').forEach(el => el.addEventListener('click', () => googleManage(el, async () => {
+      const r = await App.rpc('calendar.google.rediscover',{id:Number(el.dataset.googleRediscover)});
+      return t('planner.caldavRediscovered',{added:Number(r.added)||0,missing:Number(r.missing)||0});
+    })));
     root.querySelectorAll('[data-google-remove]').forEach(button => button.addEventListener('click', () => disconnectGoogleConnection(Number(button.dataset.googleRemove))));
     root.querySelectorAll('[data-google-calendar-select]').forEach(input => input.addEventListener('change', () => setGoogleCalendarSelected(Number(input.dataset.googleCalendarSelect), input.checked, input)));
   }
@@ -1288,7 +1510,7 @@
   }
 
   async function handleGoogleOAuthFlow(flow) {
-    if (!flow || String(flow.id || '') !== String(state.googleOAuthFlowId || '')) return;
+    if (!flow || !state.googleOAuthFlowId || String(flow.id || '') !== state.googleOAuthFlowId) return;
     if (flow.status === 'pending') {
       googleStatus(t('planner.googleWaiting'), 'info');
       return;
@@ -1301,6 +1523,8 @@
     state.googleOAuthFlowId = '';
     setGoogleOAuthBusy(false);
     if (flow.status === 'complete') {
+      const secret = document.getElementById('planner-google-client-secret');
+      if (secret) secret.value = '';
       await loadGoogleConnections();
       await refreshSummary();
       if (document.getElementById('planner-modal')?.classList.contains('open')) await loadEvents();
@@ -1326,21 +1550,68 @@
   function startGoogleOAuthPolling(flowId) {
     stopGoogleOAuthPolling();
     state.googleOAuthFlowId = String(flowId || '');
+    const activeId = state.googleOAuthFlowId;
+    let polling = false;
     state.googleOAuthPollTimer = setInterval(async () => {
-      if (!state.googleOAuthFlowId) return stopGoogleOAuthPolling();
+      if (!activeId || activeId !== state.googleOAuthFlowId || polling) return;
+      polling = true;
       try {
-        const flow = await App.rpc('calendar.google.oauth.status', { flowId: state.googleOAuthFlowId });
-        await handleGoogleOAuthFlow(flow);
+        const flow = await App.rpc('calendar.google.oauth.status', { flowId: activeId });
+        if (state.googleOAuthFlowId === activeId) await handleGoogleOAuthFlow(flow);
       } catch (error) {
+        if (state.googleOAuthFlowId !== activeId) return;
         stopGoogleOAuthPolling();
         state.googleOAuthFlowId = '';
         setGoogleOAuthBusy(false);
         googleStatus(t('planner.googleConnectionError', { error: error.message }), 'error');
-      }
+      } finally { polling = false; }
     }, 800);
   }
 
+  // Google Cloud exports a desktop OAuth client under `installed`. Never use
+  // endpoints or redirect URIs supplied by a file; the engine owns those.
+  function parseGoogleDesktopCredentials(text) {
+    if (typeof text !== 'string' || text.length > 65536) throw new Error('invalid_credentials');
+    const data = JSON.parse(text.replace(/^\uFEFF/, ''));
+    if (!data || typeof data !== 'object' || Array.isArray(data) || Object.prototype.hasOwnProperty.call(data, 'web') || !Object.prototype.hasOwnProperty.call(data, 'installed')) throw new Error('invalid_credentials');
+    const entry = data.installed;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.client_id !== 'string') throw new Error('invalid_credentials');
+    const clientId = entry.client_id.trim();
+    const rawSecret = entry.client_secret ?? '';
+    if (typeof rawSecret !== 'string' || /[\x00-\x1f\x7f]/.test(rawSecret) || rawSecret.length > 4000 || clientId.length > 1000 || !/^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/.test(clientId)) throw new Error('invalid_credentials');
+    return { clientId, clientSecret: rawSecret.trim() };
+  }
+
+  async function importGoogleDesktopCredentials(input) {
+    const file = input?.files?.[0];
+    if (input) input.value = '';
+    if (!file || state.googleManagedClient || state.googleOAuthBusy || state.googleCredentialImporting) return;
+    const idField = document.getElementById('planner-google-client-id');
+    const secretField = document.getElementById('planner-google-client-secret');
+    const button = document.getElementById('btn-planner-google-import');
+    if (!idField || !secretField) return;
+    const originalId = idField.value;
+    const originalSecret = secretField.value;
+    state.googleCredentialImporting = true;
+    if (button) button.disabled = true;
+    try {
+      if (!Number.isFinite(file.size) || file.size <= 0 || file.size > 65536) throw new Error('invalid_credentials');
+      const credentials = parseGoogleDesktopCredentials(await readFileText(file));
+      if (state.googleManagedClient || state.googleOAuthBusy || idField.value !== originalId || secretField.value !== originalSecret) return;
+      idField.value = credentials.clientId;
+      secretField.value = credentials.clientSecret;
+      googleStatus(t('planner.googleCredentialsImported'), 'success');
+    } catch {
+      // Do not display parser errors or file contents: they may contain secrets.
+      if (!state.googleOAuthBusy) googleStatus(t('planner.googleCredentialsInvalid'), 'error');
+    } finally {
+      state.googleCredentialImporting = false;
+      if (button) button.disabled = state.googleOAuthBusy;
+    }
+  }
+
   async function connectGoogle() {
+    if (state.googleOAuthBusy || state.googleCredentialImporting) return;
     const clientId = document.getElementById('planner-google-client-id')?.value.trim() || '';
     const clientSecret = document.getElementById('planner-google-client-secret')?.value.trim() || '';
     const loginHint = document.getElementById('planner-google-login-hint')?.value.trim() || '';
@@ -1349,11 +1620,7 @@
       document.getElementById('planner-google-client-id')?.focus();
       return;
     }
-    if (!clientSecret) {
-      googleStatus(t('planner.googleClientSecretRequired'), 'error');
-      document.getElementById('planner-google-client-secret')?.focus();
-      return;
-    }
+    // PKCE reste obligatoire ; le secret est transmis si le client Google en possède un.
     setGoogleOAuthBusy(true);
     googleStatus(t('planner.googleConnecting'), 'info');
     try {
@@ -1388,6 +1655,22 @@
     });
   }
 
+  async function googleManage(control, task) {
+    control.disabled = true;
+    googleStatus(t('planner.googleSyncing'),'info');
+    let message, type = 'success';
+    try { message = await task(); }
+    catch (error) { message = `${t('error')} : ${error.message}`; type = 'error'; }
+    finally {
+      try {
+        await loadGoogleConnections();
+        await refreshSummary();
+        if (document.getElementById('planner-modal')?.classList.contains('open')) await loadEvents();
+      } finally { control.disabled = false; }
+      googleStatus(message,type);
+    }
+  }
+
   async function syncGoogleConnection(id, button = null) {
     if (button) button.disabled = true;
     googleStatus(t('planner.googleSyncing'), 'info');
@@ -1413,6 +1696,8 @@
 
   async function syncAllGoogleConnections() {
     const button = document.getElementById('btn-planner-google-sync-all');
+    if (state.googleSyncAllBusy || !state.googleConnections.some(connection => connection.enabled)) return;
+    state.googleSyncAllBusy = true;
     if (button) button.disabled = true;
     googleStatus(t('planner.googleSyncing'), 'info');
     try {
@@ -1420,6 +1705,10 @@
       await loadGoogleConnections();
       await refreshSummary();
       if (document.getElementById('planner-modal')?.classList.contains('open')) await loadEvents();
+      if (!results.length) {
+        googleStatus(t('planner.googleNoConnections'), 'info');
+        return;
+      }
       const failed = results.filter(item => !item.ok || Number(item.result?.failedCalendars) > 0).length;
       const totals = results.reduce((sum, item) => {
         const value = item.result || {};
@@ -1435,7 +1724,8 @@
     } catch (error) {
       googleStatus(`${t('error')} : ${error.message}`, 'error');
     } finally {
-      if (button) button.disabled = false;
+      state.googleSyncAllBusy = false;
+      if (button) button.disabled = !state.googleConnections.some(connection => connection.enabled);
     }
   }
 
@@ -1513,6 +1803,7 @@
     try {
       state.subscriptions = await App.rpc('calendar.subscriptions.list') || [];
       renderSubscriptions();
+      cdRenderIcsWarning();
     } catch (error) {
       subscriptionStatus(`${t('error')} : ${error.message}`, 'error');
     }
@@ -1560,17 +1851,272 @@
     url?.focus();
   }
 
+  const cdEl = suffix => document.getElementById('planner-caldav-' + suffix);
+  const cdBtn = suffix => document.getElementById('btn-planner-caldav-' + suffix);
+  const cdProvider = () => document.getElementById('planner-calendar-provider')?.value || 'icloud';
+  function cdStatus(key = '', type = '') {
+    const el = cdEl('status');
+    if (el) { el.textContent = key ? t(key) : ''; el.className = `planner-subscription-status ${type}`.trim(); }
+  }
+  function cdError(error) {
+    const code = /^CalDAV: ([A-Z_]+)/.exec(String(error?.message || ''))?.[1];
+    if (code === 'SYNC_BUSY') return 'planner.caldavBusy';
+    if (['AUTHENTICATION_FAILED','FORBIDDEN','CREDENTIALS_REQUIRED','INVALID_CREDENTIALS'].includes(code)) return 'planner.caldavAuthorization';
+    if (code === 'INVALID_URL' || code === 'CROSS_ORIGIN' || code === 'REDIRECT_BLOCKED') return 'planner.caldavInvalidServer';
+    if (code === 'DUPLICATE_CONNECTION') return 'planner.caldavDuplicate';
+    if (code === 'INVALID_SELECTION') return 'planner.caldavSelectRequired';
+    if (code === 'INVALID_INTERVAL') return 'planner.caldavIntervalHelp';
+    if (['NETWORK_ERROR','TIMEOUT'].includes(code)) return 'planner.caldavNetwork';
+    if (code === 'RUNTIME_UNAVAILABLE') return 'planner.caldavUnavailable';
+    return 'planner.caldavSetupError';
+  }
+  function cdDiagnostic(code) { return /^[A-Z_]{1,80}$/.test(String(code || '')) ? ` (${code})` : ''; }
+  function cdInvalidate() {
+    state.caldavDiscovered = [];
+    const root = cdEl('discovery');
+    if (root) { root.innerHTML = ''; root.classList.add('hidden'); }
+    cdBtn('add')?.classList.add('hidden');
+  }
+  function cdControls() {
+    const busy = state.caldavSetupBusy, edit = Boolean(state.caldavPasswordEdit);
+    const provider = document.getElementById('planner-calendar-provider');
+    if (provider) provider.disabled = busy || edit;
+    for (const id of ['user','server','name','refresh']) if (cdEl(id)) cdEl(id).disabled = busy || edit;
+    if (cdEl('password')) cdEl('password').disabled = busy;
+    const toggle = document.querySelector('[data-password-toggle="planner-caldav-password"]');
+    if (toggle) toggle.disabled = busy;
+    for (const id of ['test','add','cancel']) if (cdBtn(id)) cdBtn(id).disabled = busy;
+    document.querySelectorAll('#planner-caldav-discovery input, #planner-caldav-connections input, #planner-caldav-connections button').forEach(el => { el.disabled = busy || edit || el.hasAttribute?.('data-cd-unavailable') === true; });
+    if (cdBtn('test')) cdBtn('test').textContent = t(edit ? 'planner.caldavReplacePassword' : 'planner.caldavTest');
+    cdBtn('cancel')?.classList.toggle('hidden', !edit);
+  }
+  function cdClearPassword() {
+    const input = cdEl('password');
+    if (input) { input.value = ''; input.type = 'password'; }
+    const toggle = document.querySelector('[data-password-toggle="planner-caldav-password"]');
+    if (toggle) {
+      toggle.title = t('security.showPassword');
+      toggle.setAttribute('aria-label', toggle.title);
+      const icon = toggle.querySelector('i');
+      if (icon) icon.className = 'fa-solid fa-eye';
+    }
+  }
+  function cdReset() {
+    state.caldavSetupGeneration++;
+    state.caldavPasswordEdit = null;
+    for (const id of ['server','user','name']) if (cdEl(id)) cdEl(id).value = '';
+    cdClearPassword();
+    if (cdEl('refresh')) cdEl('refresh').value = '15';
+    cdInvalidate(); cdStatus(); cdControls();
+  }
+  function cdSwitch() {
+    cdReset();
+    const provider = cdProvider(), apple = provider === 'icloud';
+    document.getElementById('planner-provider-google')?.classList.toggle('hidden', provider !== 'google');
+    document.getElementById('planner-provider-ics')?.classList.toggle('hidden', provider !== 'ics');
+    document.getElementById('planner-provider-caldav')?.classList.toggle('hidden', !['icloud','caldav'].includes(provider));
+    cdEl('server-field')?.classList.toggle('hidden', apple);
+    cdEl('apple-help')?.classList.toggle('hidden', !apple);
+    if (cdEl('user-label')) cdEl('user-label').textContent = t(apple ? 'planner.caldavAppleId' : 'planner.caldavUsername');
+    if (cdEl('password-label')) cdEl('password-label').textContent = t(apple ? 'planner.caldavAppPassword' : 'planner.caldavPassword');
+    renderCalDavConnections();
+    cdRenderIcsWarning();
+  }
+  function cdRenderIcsWarning() {
+    const warning = cdEl('ics-warning');
+    if (!warning) return;
+    const appleICS = state.subscriptions.some(sub => {
+      try {
+        const u = new URL(String(sub.url || '').replace(/^webcal:/i, 'https:'));
+        return ['https:','http:'].includes(u.protocol) && /^(?:[a-z0-9-]+\.)*icloud\.com$/i.test(u.hostname);
+      } catch (_) { return false; }
+    });
+    warning.classList.toggle('hidden', cdProvider() !== 'icloud' || !appleICS);
+    warning.textContent = t('planner.caldavIcsWarning');
+  }
+  function cdInput() {
+    const provider = cdProvider();
+    if (!['icloud','caldav'].includes(provider)) throw new Error('CalDAV: INVALID_OPTIONS');
+    const username = cdEl('user')?.value.trim() || '';
+    const password = cdEl('password')?.value || '';
+    const serverURL = provider === 'icloud' ? 'https://caldav.icloud.com/' : (cdEl('server')?.value.trim() || '');
+    const refreshMinutes = Number(cdEl('refresh')?.value);
+    if (!username || !password) throw new Error('CalDAV: INVALID_CREDENTIALS');
+    if (!serverURL) throw new Error('CalDAV: INVALID_URL');
+    if (!Number.isInteger(refreshMinutes) || refreshMinutes < 5 || refreshMinutes > 1440) throw new Error('CalDAV: INVALID_INTERVAL');
+    return {provider,username,password,serverURL,refreshMinutes,displayName:cdEl('name')?.value.trim() || ''};
+  }
+  async function cdRun(task) {
+    if (state.caldavSetupBusy) return;
+    const generation = state.caldavSetupGeneration;
+    const current = () => generation === state.caldavSetupGeneration;
+    state.caldavSetupBusy = true; cdControls();
+    try { await task(current); }
+    catch (error) { if (current()) { cdStatus(cdError(error), 'error'); const code = /^CalDAV: ([A-Z_]+)/.exec(String(error?.message || ''))?.[1]; if (code && cdEl('status')) cdEl('status').textContent += cdDiagnostic(code); } }
+    finally { state.caldavSetupBusy = false; cdControls(); }
+  }
+  function cdRenderDiscovery() {
+    const root = cdEl('discovery'); if (!root) return;
+    root.innerHTML = `<strong>${esc(t('planner.caldavChooseCalendars'))}</strong>` + state.caldavDiscovered.map((cal,i) =>
+      `<div class="planner-caldav-calendar-row"><label><input type="checkbox" data-cd-choice="${i}" checked><span>${esc(cal.name)}</span></label><small>${esc(t(cal.readOnly ? 'planner.caldavReadAccess' : 'planner.caldavWriteAccess'))}</small><input type="color" data-cd-color="${i}" value="#4F8BD6" title="${esc(t('planner.color'))}" aria-label="${esc(t('planner.color'))}"></div>`).join('');
+    root.classList.toggle('hidden', !state.caldavDiscovered.length);
+    cdBtn('add')?.classList.toggle('hidden', !state.caldavDiscovered.length);
+    cdControls();
+  }
+  async function cdTest() {
+    return cdRun(async current => {
+      if (state.caldavPasswordEdit) {
+        const id = state.caldavPasswordEdit;
+        const password = cdEl('password')?.value || '';
+        if (!password) throw new Error('CalDAV: INVALID_CREDENTIALS');
+        cdStatus('planner.caldavTesting');
+        try { await App.rpc('calendar.caldav.replacePassword', {id,password}); }
+        finally { if (current()) cdClearPassword(); }
+        if (current()) { cdReset(); cdStatus('planner.caldavPasswordUpdated','success'); }
+        return;
+      }
+      cdInvalidate(); cdStatus('planner.caldavTesting');
+      const calendars = await App.rpc('calendar.caldav.preview', cdInput());
+      if (!current()) return;
+      state.caldavDiscovered = Array.isArray(calendars) ? calendars.filter(c => typeof c.url === 'string' && typeof c.name === 'string') : [];
+      cdRenderDiscovery();
+      cdStatus(state.caldavDiscovered.length ? 'planner.caldavDiscovered' : 'planner.caldavNoCalendars', state.caldavDiscovered.length ? 'success' : 'info');
+    });
+  }
+  async function cdRefreshAfterChange() {
+    await loadCalDavConnections(); await refreshSummary();
+    if (document.getElementById('planner-modal')?.classList.contains('open')) await loadEvents();
+  }
+  async function cdAdd() {
+    return cdRun(async current => {
+      const root = cdEl('discovery');
+      const selected = [...root.querySelectorAll('[data-cd-choice]:checked')].map(el => Number(el.dataset.cdChoice));
+      if (!selected.length || selected.some(i => !state.caldavDiscovered[i])) throw new Error('CalDAV: INVALID_SELECTION');
+      const input = cdInput();
+      const selectedURLs = selected.map(i => state.caldavDiscovered[i].url);
+      const calendarColors = selected.map(i => ({url:state.caldavDiscovered[i].url,color:root.querySelector(`[data-cd-color="${i}"]`)?.value || '#4F8BD6'}));
+      cdStatus('planner.caldavAdding');
+      let result;
+      try { result = await App.rpc('calendar.caldav.add', {...input,selectedURLs,calendarColors}); }
+      catch (error) { if(current()) { cdClearPassword(); cdInvalidate(); await loadCalDavConnections(); } throw error; }
+      if (current()) { cdClearPassword(); cdInvalidate(); }
+      if (!result?.connection?.id) throw new Error('Unconfirmed account');
+      const wasOpen = current();
+      if (wasOpen) { cdReset(); cdStatus('planner.caldavAdded','success'); }
+      const savedGeneration = state.caldavSetupGeneration;
+      await cdRefreshAfterChange();
+      // Do not repeat the add on a failed first pull: the account is already saved.
+      if (!wasOpen || savedGeneration !== state.caldavSetupGeneration) return;
+      let synced = false;
+      try {
+        const sync = await App.rpc('calendar.caldav.sync',{id:result.connection.id});
+        synced = !!sync && !sync.failed && !sync.error && sync.synced > 0;
+      } catch (_) { /* periodic/manual sync will retry */ }
+      await cdRefreshAfterChange();
+      if (savedGeneration === state.caldavSetupGeneration) cdStatus(synced ? 'planner.caldavAddedSynced' : 'planner.caldavAddedPending',synced ? 'success' : 'info');
+    });
+  }
+  function cdBeginPassword(connection) {
+    if (state.caldavSetupBusy) return;
+    cdReset(); state.caldavPasswordEdit = Number(connection.id);
+    cdEl('user').value = connection.email || ''; cdEl('server').value = connection.caldavServerURL || '';
+    cdEl('name').value = connection.displayName || ''; cdEl('refresh').value = String(connection.caldavRefreshMinutes || 15);
+    cdControls(); cdStatus('planner.caldavPasswordEdit'); cdEl('password').focus();
+  }
+  function cdSyncError(code) {
+    return t(/^UNSUPPORTED_EVENT(?:_|$)/.test(String(code || '')) ? 'planner.caldavUnsupportedEvents' : 'planner.caldavSyncFailed') + cdDiagnostic(code);
+  }
+  function renderCalDavConnections() {
+    const root = cdEl('connections'); if (!root) return;
+    const provider = cdProvider();
+    const connections = state.caldavConnections.filter(c => c.provider === provider);
+    root.innerHTML = connections.length ? connections.map(c => {
+      const id = Number(c.id);
+      const rows = state.caldavCalendars.filter(cal => Number(cal.connectionId) === id);
+      const calendars = rows.map(cal => {
+        const status = !cal.selected || !c.enabled ? t('planner.caldavInactive') : cal.lastStatus === 'error'
+          ? cdSyncError(cal.lastError)
+          : cal.lastSyncAt ? t('planner.lastSync',{date:formatLastSync(cal.lastSyncAt)}) : t('planner.caldavNotSynced');
+        const color = /^#[0-9a-f]{6}$/i.test(cal.color || '') ? cal.color : '#4F8BD6';
+        const count = Number.isSafeInteger(cal.cachedEventCount) && cal.cachedEventCount >= 0 ? t('planner.caldavCachedCount',{count:cal.cachedEventCount}) : '';
+        return `<div class="planner-caldav-calendar-row planner-caldav-managed-row">
+          <label><input type="checkbox" data-cd-select="${Number(cal.id)}" ${cal.selected?'checked':''}><span>${esc(cal.name)}</span></label>
+          <input type="color" data-cd-recolor="${Number(cal.id)}" value="${esc(color)}" title="${esc(t('planner.caldavLocalColor'))}" aria-label="${esc(t('planner.caldavLocalColor'))}">
+          <button type="button" class="btn compact" data-cd-calendar-sync="${Number(cal.id)}" ${cal.selected && c.enabled ? '' : 'data-cd-unavailable disabled'} title="${esc(t('planner.caldavRefreshCalendar'))}" aria-label="${esc(t('planner.caldavRefreshCalendar'))}"><i class="fa-solid fa-rotate"></i></button>
+          <div class="planner-caldav-row-meta"><small>${esc(t(cal.accessRole === 'caldav-readWrite' ? 'planner.caldavWriteAccess':'planner.caldavReadAccess'))}</small>${count ? `<small>${esc(count)}</small>` : ''}<small class="${cal.selected && c.enabled && cal.lastStatus === 'error' ? 'planner-caldav-row-error' : ''}">${esc(status)}</small></div>
+        </div>`;
+      }).join('');
+      const meta = t('planner.lastSync',{date:formatLastSync(c.lastSyncAt)}) + (c.lastStatus === 'error' ? ' · ' + cdSyncError(c.lastError) : '');
+      return `<div class="planner-caldav-account" data-cd-account="${id}"><div class="planner-caldav-account-head"><strong>${esc(c.displayName || c.email)}</strong><div class="planner-caldav-actions"><button type="button" class="btn compact" data-cd-sync="${id}">${esc(t('planner.syncSubscription'))}</button><button type="button" class="btn compact" data-cd-rediscover="${id}">${esc(t('planner.caldavRediscover'))}</button><button type="button" class="btn compact" data-cd-password="${id}">${esc(t('planner.caldavReplacePassword'))}</button><button type="button" class="btn compact" data-cd-remove="${id}">${esc(t('planner.caldavRemoveAccount'))}</button></div></div><div class="planner-caldav-meta">${esc(c.email)} · ${esc(meta)}</div><div class="planner-caldav-settings"><label for="cd-interval-${id}">${esc(t('planner.refreshInterval'))}</label><input id="cd-interval-${id}" type="number" min="5" max="1440" value="${Number(c.caldavRefreshMinutes)||15}"><label><input id="cd-enabled-${id}" type="checkbox" ${c.enabled?'checked':''}> ${esc(t('planner.caldavEnabled'))}</label><button type="button" class="btn compact" data-cd-config="${id}">${esc(t('planner.saveSubscription'))}</button></div>${calendars}</div>`;
+    }).join('') : `<p class="planner-caldav-meta">${esc(t('planner.caldavNoAccounts'))}</p>`;
+    const bind = (key,fn,event='click') => root.querySelectorAll(`[data-cd-${key}]`).forEach(el => el.addEventListener(event,() => fn(el,Number(el.getAttribute('data-cd-'+key)))));
+    bind('password',(_,id)=>{const c=connections.find(c=>Number(c.id)===id);if(c) cdBeginPassword(c);});
+    bind('sync',(_,id)=>cdRun(async current=>{
+      cdStatus('planner.subscriptionSyncing');
+      const r=await App.rpc('calendar.caldav.sync',{id});
+      await cdRefreshAfterChange();
+      const ok = !!r && !r.failed && !r.error;
+      if(current()) cdStatus(ok ? 'planner.caldavSynced' : r?.partial ? 'planner.caldavUnsupportedEvents' : 'planner.caldavSyncFailed',ok?'success':'error');
+    }));
+    bind('calendar-sync',(_,id)=>cdRun(async current=>{
+      cdStatus('planner.subscriptionSyncing');
+      let r;
+      try { r=await App.rpc('calendar.caldav.syncCalendar',{id}); }
+      finally { await cdRefreshAfterChange(); }
+      if(current()) cdStatus(r?.synced && !r.failed ? 'planner.caldavSynced' : r?.partial ? 'planner.caldavUnsupportedEvents' : 'planner.caldavSyncFailed',r?.synced && !r.failed?'success':'error');
+    }));
+    bind('recolor',(el,id)=>cdRun(async current=>{
+      try { await App.rpc('calendar.caldav.setColor',{id,color:el.value}); }
+      finally { await cdRefreshAfterChange(); }
+      if(current()) cdStatus('planner.caldavSettingsSaved','success');
+    }),'change');
+    bind('rediscover',(_,id)=>cdRun(async current=>{
+      cdStatus('planner.caldavTesting');
+      const r=await App.rpc('calendar.caldav.rediscover',{id});
+      await cdRefreshAfterChange();
+      if(current()) {
+        cdStatus('planner.caldavRediscovered','info');
+        cdEl('status').textContent=t('planner.caldavRediscovered',{added:Number(r.added)||0,missing:Number(r.missing)||0});
+      }
+    }));
+    bind('config',(_,id)=>cdRun(async current=>{
+      const refreshMinutes=Number(document.getElementById(`cd-interval-${id}`)?.value);
+      const enabled=Boolean(document.getElementById(`cd-enabled-${id}`)?.checked);
+      await App.rpc('calendar.caldav.configure',{id,refreshMinutes,enabled});
+      await cdRefreshAfterChange(); if(current()) cdStatus('planner.caldavSettingsSaved','success');
+    }));
+    bind('select',(el,id)=>cdRun(async current=>{
+      const selected=el.checked;
+      try {
+        if(!selected && !await plannerConfirm({title:t('planner.caldavDeselectTitle'),message:t('planner.caldavDeselectNote'),confirmLabel:t('planner.saveSubscription')})) {el.checked=true;return;}
+        if(!current()) return;
+        await App.rpc('calendar.remoteCalendars.select',{id,selected});
+        await cdRefreshAfterChange();
+        if(current()) cdStatus('planner.caldavSettingsSaved','success');
+      } catch(e) {el.checked=!selected;throw e;}
+    }),'change');
+    bind('remove',(_,id)=>cdRun(async current=>{
+      if(!await plannerConfirm({title:t('planner.caldavRemoveTitle'),message:t('planner.caldavRemoveNote'),confirmLabel:t('planner.caldavRemoveAccount'),danger:true}))return;
+      if(!current())return;
+      await App.rpc('calendar.connections.remove',{id}); await cdRefreshAfterChange();
+      if(current()) cdStatus('planner.caldavRemoved','success');
+    }));
+    cdControls();
+  }
+
   function closeSubscriptions() {
+    cdReset();
     resetSubscriptionEditor();
     document.getElementById('planner-subscriptions-modal')?.classList.remove('open');
   }
 
   async function openSubscriptions() {
     resetSubscriptionEditor();
+    cdSwitch();
     document.getElementById('planner-subscriptions-modal')?.classList.add('open');
     subscriptionStatus('');
     googleStatus('');
-    await Promise.all([loadSubscriptions(), loadGoogleConnections(), loadGoogleMockStatus()]);
+    await Promise.all([loadSubscriptions(), loadGoogleConnections(), loadGoogleMockStatus(), loadCalDavConnections()]);
   }
 
   async function saveSubscription() {
@@ -1652,13 +2198,15 @@
     if (button) button.disabled = true;
     plannerRefreshStatus(t('planner.externalSyncing'), 'busy', { sticky: true });
     try {
-      const [subscriptionsResult, googleResult] = await Promise.allSettled([
+      const [subscriptionsResult, googleResult, caldavResult] = await Promise.allSettled([
         App.rpc('calendar.subscriptions.syncAll'),
         App.rpc('calendar.google.syncAll'),
+        App.rpc('calendar.caldav.syncAll'),
       ]);
-      await Promise.all([loadSubscriptions(), loadGoogleConnections(), refreshSummary()]);
+      await Promise.all([loadSubscriptions(), loadGoogleConnections(), loadCalDavConnections(), refreshSummary()]);
       if (document.getElementById('planner-modal')?.classList.contains('open')) await loadEvents();
-      let failed = [subscriptionsResult, googleResult].filter(result => result.status === 'rejected').length;
+      let failed = [subscriptionsResult, googleResult, caldavResult].filter(result => result.status === 'rejected').length;
+      if (caldavResult.status === 'fulfilled') failed += (caldavResult.value || []).filter(item => !item || item.error || Number(item.failed) > 0).length;
       if (subscriptionsResult.status === 'fulfilled') {
         failed += (subscriptionsResult.value || []).filter(item => item?.error).length;
       }
@@ -1797,7 +2345,7 @@
     state.anchor = startOfDay(state.selected || new Date());
     document.getElementById('planner-modal')?.classList.add('open');
     closeEditor();
-    await Promise.all([loadCategories(), loadGoogleConnections(), loadEvents()]);
+    await Promise.all([loadCategories(), loadGoogleConnections(), loadCalDavConnections(), loadEvents()]);
   }
 
   function wire() {
@@ -1809,7 +2357,21 @@
     document.getElementById('btn-planner-pane-new')?.addEventListener('click', async () => { await openPlanner(); openNewEvent(new Date()); });
     document.getElementById('btn-planner-import')?.addEventListener('click', () => document.getElementById('planner-import-file')?.click());
     document.getElementById('btn-planner-subscriptions')?.addEventListener('click', openSubscriptions);
+    document.getElementById('planner-calendar-provider')?.addEventListener('change', cdSwitch);
+    for (const id of ['server','user','password']) cdEl(id)?.addEventListener('input', cdInvalidate);
+    cdBtn('test')?.addEventListener('click', cdTest);
+    cdBtn('add')?.addEventListener('click', cdAdd);
+    cdBtn('cancel')?.addEventListener('click', cdReset);
+    cdBtn('apple')?.addEventListener('click', () => App.openExternal('https://account.apple.com/'));
+    const calendarModal = document.getElementById('planner-subscriptions-modal');
+    if (calendarModal && typeof MutationObserver !== 'undefined') {
+      new MutationObserver(() => { if (!calendarModal.classList.contains('open')) cdReset(); }).observe(calendarModal,{attributes:true,attributeFilter:['class']});
+    }
+
     document.getElementById('btn-planner-refresh')?.addEventListener('click', syncAllExternalCalendars);
+    document.getElementById('btn-planner-google-import')?.addEventListener('click', () => document.getElementById('planner-google-credentials-file')?.click());
+    document.getElementById('planner-google-credentials-file')?.addEventListener('change', event => importGoogleDesktopCredentials(event.target));
+    document.getElementById('btn-planner-google-console')?.addEventListener('click', () => App.openExternal('https://console.cloud.google.com/auth/clients'));
     document.getElementById('btn-planner-google-connect')?.addEventListener('click', connectGoogle);
     document.getElementById('btn-planner-google-cancel')?.addEventListener('click', cancelGoogleConnection);
     document.getElementById('btn-planner-google-sync-all')?.addEventListener('click', syncAllGoogleConnections);
@@ -1868,7 +2430,9 @@
   }
 
   function onEngineEvent(event, data = {}) {
-    if (event === 'calendar.changed') {
+    if (event === 'security.locked') {
+      cdReset();
+    } else if (event === 'calendar.changed') {
       refreshSummary();
       if (document.getElementById('planner-modal')?.classList.contains('open')) loadEvents();
     } else if (event === 'calendar.categories.changed') {
@@ -1877,6 +2441,8 @@
       if (document.getElementById('planner-modal')?.classList.contains('open')) loadEvents();
     } else if (event === 'calendar.subscriptions.changed') {
       if (document.getElementById('planner-subscriptions-modal')?.classList.contains('open')) loadSubscriptions();
+    } else if (event === 'calendar.caldav.changed') {
+      if (!state.caldavSetupBusy && (document.getElementById('planner-modal')?.classList.contains('open') || document.getElementById('planner-subscriptions-modal')?.classList.contains('open'))) loadCalDavConnections();
     } else if (event === 'calendar.google.changed') {
       refreshSummary();
       if (document.getElementById('planner-modal')?.classList.contains('open')) loadEvents();

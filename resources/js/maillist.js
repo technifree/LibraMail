@@ -159,6 +159,7 @@ class VirtualMailList {
       <span class="subject"><span class="subject-text"><span class="subj">${this.escape(subject)}</span>${snippet ? ` <span class="snippet">— ${this.escape(snippet)}</span>` : ''}</span>${labelsHtml}</span>
       <span class="quick">
         ${row.folder_role === 'trash' ? `<button class="iconbtn restore" type="button" data-action="restore" title="${typeof window.t === 'function' ? window.t('trash.restoreConversation') : 'Restore conversation'}" aria-label="${typeof window.t === 'function' ? window.t('trash.restoreConversation') : 'Restore conversation'}"><i class="fa-solid fa-rotate-left"></i></button>` : ''}
+        ${row.from_addr ? `<button class="iconbtn" data-action="filter-sender" type="button" title="${this.escapeAttr(window.t?.('senderFilter.action') || 'Filter by sender')}" aria-label="${this.escapeAttr(window.t?.('senderFilter.action') || 'Filter by sender')}"><i class="fa-solid fa-filter"></i></button>` : ''}
         <button class="iconbtn" data-action="seen" type="button"><i class="${this.isUnread(row) ? 'fa-regular fa-envelope-open' : 'fa-solid fa-envelope'}"></i></button>
         <button class="iconbtn" data-action="flag" type="button"><i class="${row.flagged ? 'fa-solid' : 'fa-regular'} fa-star"></i></button>
         <button class="iconbtn" data-action="label" type="button"><i class="fa-solid fa-tag"></i></button>

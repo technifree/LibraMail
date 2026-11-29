@@ -1,7 +1,7 @@
 /**
  * LibraMail — Envoi SMTP (nodemailer)
  * Le message est envoyé avec le serveur du compte sélectionné. Une copie MIME
- * identique est renvoyée au moteur afin qu'il puisse l'ajouter dans le dossier
+ * sans en-tête Bcc est renvoyée au moteur afin qu'il puisse l'ajouter dans le dossier
  * « Envoyés » du même compte via IMAP.
  */
 'use strict';
@@ -9,7 +9,6 @@ const crypto = require('crypto');
 const fs = require('fs');
 const nodemailer = require('nodemailer');
 const mailAuth = require('./mail_auth'); // LibraMail 0.5.1 — socle d'authentification mail
-const MailComposer = require('nodemailer/lib/mail-composer');
 
 function transporter(account) {
   return nodemailer.createTransport({
@@ -122,18 +121,30 @@ function createMessage(account, mail) {
   };
 }
 
+// Le transport stream est l'API publique de Nodemailer pour générer un MIME
+// en mémoire, sans connexion SMTP. Ne pas dépendre de ses chemins internes.
+async function buildSentCopy(message) {
+  const transport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
+  try {
+    const info = await transport.sendMail({ ...message, bcc: undefined, dsn: undefined });
+    if (!Buffer.isBuffer(info.message)) throw new Error('Copie MIME invalide');
+    return info.message;
+  } finally {
+    closeTransport(transport);
+  }
+}
+
 async function send(account, mail) {
   const message = createMessage(account, mail);
-  const transport = transporter(account);
+  let transport;
   const startedAt = Date.now();
 
   try {
+    // Préparer la copie avant l'envoi : une erreur de génération MIME ne doit
+    // pas faire apparaître un message déjà accepté par SMTP comme non envoyé.
+    const raw = await buildSentCopy(message);
+    transport = transporter(account);
     const info = await transport.sendMail(message);
-
-    // La copie du dossier Envoyés ne doit pas exposer l'en-tête Bcc à d'autres
-    // destinataires. Elle reste néanmoins une copie complète du contenu envoyé.
-    const sentCopy = { ...message, bcc: undefined, dsn: undefined };
-    const raw = await new MailComposer(sentCopy).compile().build();
 
     return {
       messageId: info.messageId || message.messageId,

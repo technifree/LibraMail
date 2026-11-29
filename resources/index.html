@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LibraMail 0.6.4</title>
+  <title>LibraMail 0.7.0</title>
   <link rel="stylesheet" href="vendor/fontawesome/css/all.min.css">
   <link rel="stylesheet" href="themes/dark.css">
   <link rel="stylesheet" href="themes/light.css">
@@ -112,13 +112,13 @@
 <div id="app" data-layout="vertical">
 
   <div id="topbar">
-    <button id="brand" class="brand-button" type="button" title="LibraMail 0.6.4" data-i18n-title="about.open">
+    <button id="brand" class="brand-button" type="button" title="LibraMail 0.7.0" data-i18n-title="about.open">
       <span class="brand-logo-box" aria-hidden="true">
         <img class="brand-logo brand-logo-light" src="assets/logo-light.png" alt="">
         <img class="brand-logo brand-logo-dark" src="assets/logo-dark.png" alt="">
       </span>
       <span class="brand-name">LibraMail</span>
-      <span class="version-badge" id="app-version">v0.6.4</span>
+      <span class="version-badge" id="app-version">v0.7.0</span>
     </button>
     <button id="update-notice" class="update-notice hidden" type="button" aria-label="" title="">
       <i class="fa-solid fa-circle-up" aria-hidden="true"></i>
@@ -269,6 +269,18 @@
         <button class="iconbtn" id="btn-date-groups"><i class="fa-solid fa-calendar-week"></i></button>
       </div>
     </div>
+    <div id="sender-filter-bar" class="bulk-actions hidden" role="group" data-i18n-title="senderFilter.action">
+      <i class="fa-solid fa-filter" aria-hidden="true"></i>
+      <span id="sender-filter-address"></span>
+      <select id="sender-filter-scope" data-i18n-title="senderFilter.scope">
+        <option value="account" data-i18n="senderFilter.account"></option>
+        <option value="all" data-i18n="senderFilter.all"></option>
+      </select>
+      <button class="iconbtn" type="button" id="btn-clear-sender-filter" data-i18n-title="senderFilter.clear"><i class="fa-solid fa-xmark"></i></button>
+      <span id="sender-filter-account" class="hidden"></span>
+      <small data-i18n="senderFilter.received"></small>
+      <button class="btn compact hidden" id="btn-sender-more" type="button" data-i18n="senderFilter.more"></button>
+    </div>
     <div id="bulk-actions" class="bulk-actions hidden" role="toolbar" aria-label="Actions sur la sélection">
       <span class="bulk-selection-count"><i class="fa-solid fa-square-check"></i><span id="bulk-count">0</span></span>
       <span class="bulk-separator"></span>
@@ -358,6 +370,7 @@
           <button class="btn" id="btn-export-eml" data-i18n-title="action.exportEml"><i class="fa-solid fa-file-export"></i><span data-i18n="action.exportEml"></span></button>
           <button class="btn" id="btn-mode"><i class="fa-solid fa-code"></i><span data-i18n="action.viewtext"></span></button>
           <span class="sep"></span>
+          <button class="iconbtn" id="btn-r-filter-sender" type="button" data-i18n-title="senderFilter.action"><i class="fa-solid fa-filter"></i></button>
           <button class="iconbtn" id="btn-r-contact" data-i18n-title="contacts.addSender"><i class="fa-solid fa-user-plus"></i></button>
           <button class="iconbtn" id="btn-r-seen" data-i18n-title="action.markUnread"><i class="fa-solid fa-envelope"></i></button>
           <button class="iconbtn" id="btn-r-flag" data-i18n-title="action.flag"><i class="fa-regular fa-star"></i></button>
@@ -625,6 +638,22 @@
       <div class="grid2">
         <div class="field"><label data-i18n="account.name"></label><input id="acc-name" autocomplete="name"></div>
         <div class="field"><label data-i18n="account.email"></label><input id="acc-email" type="email" autocomplete="email"></div>
+        <div class="field field-span-2"><label for="acc-provider" data-i18n="account.providerSelection"></label>
+          <select id="acc-provider">
+            <option value="auto" data-i18n="account.providerAuto"></option>
+            <option value="gmail" data-i18n="account.providerGmail"></option>
+            <option value="microsoft" data-i18n="account.providerMicrosoft"></option>
+            <option value="other" data-i18n="account.providerOther"></option>
+          </select>
+          <div class="account-provider-summary hidden" id="acc-provider-summary" role="status"></div>
+          <div class="account-provider-advice" id="acc-provider-advice" role="status" aria-live="polite"></div>
+          <a class="account-provider-link hidden" id="acc-gmail-password-link" href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer" data-i18n="account.gmailOpenAppPasswords"></a>
+        </div>
+      </div>
+      <div id="acc-guided-password-slot" class="account-guided-password hidden"></div>
+      <details id="acc-advanced" class="account-advanced">
+        <summary data-i18n="account.advancedSettings"></summary>
+        <div class="grid2">
         <div class="field field-span-2"><label data-i18n="account.receiveProtocol"></label>
           <select id="acc-receive-protocol"><option value="imap" data-i18n="account.protocol.imap"></option><option value="pop3" data-i18n="account.protocol.pop3"></option></select>
           <small class="field-hint" data-i18n="account.protocolHint"></small>
@@ -638,11 +667,13 @@
         <div class="field"><label data-i18n="account.security"></label>
           <select id="acc-imap-secure"><option value="1" data-i18n="account.security.ssl"></option><option value="0" data-i18n="account.security.starttls"></option></select></div>
         <div class="field"><label data-i18n="account.user"></label><input id="acc-imap-user" autocomplete="username"></div>
-        <div class="field field-span-2"><label data-i18n="account.pass"></label>
+        <div id="acc-imap-password-home" class="field-span-2">
+        <div id="acc-imap-password-field" class="field account-password-field"><label for="acc-imap-pass" id="acc-imap-password-label" data-i18n="account.pass"></label>
           <div class="security-password-input-wrap">
             <input id="acc-imap-pass" type="password" autocomplete="new-password" data-i18n-ph="account.passwordKeep">
             <button class="security-password-toggle" type="button" data-password-toggle="acc-imap-pass" data-i18n-title="security.showPassword"><i class="fa-solid fa-eye"></i></button>
           </div>
+        </div>
         </div>
       </div>
       </div>
@@ -653,7 +684,7 @@
           <div class="field"><label data-i18n="account.port"></label><input id="acc-pop3-port" type="number" min="1" max="65535" value="995"></div>
           <div class="field"><label data-i18n="account.security"></label><select id="acc-pop3-secure"><option value="1" data-i18n="account.security.ssl"></option><option value="0" data-i18n="account.security.starttls"></option></select></div>
           <div class="field"><label data-i18n="account.user"></label><input id="acc-pop3-user" autocomplete="username"></div>
-          <div class="field field-span-2"><label data-i18n="account.pass"></label>
+          <div class="field field-span-2 account-password-field"><label data-i18n="account.pass"></label>
             <div class="security-password-input-wrap">
               <input id="acc-pop3-pass" type="password" autocomplete="new-password" data-i18n-ph="account.passwordKeep">
               <button class="security-password-toggle" type="button" data-password-toggle="acc-pop3-pass" data-i18n-title="security.showPassword"><i class="fa-solid fa-eye"></i></button>
@@ -673,7 +704,7 @@
         <div class="field"><label data-i18n="account.security"></label>
           <select id="acc-smtp-secure"><option value="1" data-i18n="account.security.ssl"></option><option value="0" data-i18n="account.security.starttls"></option></select></div>
         <div class="field"><label data-i18n="account.user"></label><input id="acc-smtp-user" autocomplete="username"></div>
-        <div class="field field-span-2"><label data-i18n="account.pass"></label>
+        <div class="field field-span-2 account-password-field"><label data-i18n="account.pass"></label>
           <div class="security-password-input-wrap">
             <input id="acc-smtp-pass" type="password" autocomplete="new-password" data-i18n-ph="account.passwordKeep">
             <button class="security-password-toggle" type="button" data-password-toggle="acc-smtp-pass" data-i18n-title="security.showPassword"><i class="fa-solid fa-eye"></i></button>
@@ -703,13 +734,14 @@
       <div class="field-hint" id="account-password-hint" data-i18n="account.passwordHint"></div>
       <div class="field-hint" data-i18n="settings.syncDisabledHint"></div>
       <div class="field-hint" data-i18n="settings.retentionDisabledHint"></div>
+      </details>
       <div id="acc-status" class="account-status"></div>
     </div>
     <footer class="account-modal-footer">
       <button class="btn danger hidden" id="btn-delete-account"><i class="fa-solid fa-trash"></i><span data-i18n="account.remove"></span></button>
       <span class="footer-spacer"></span>
       <button class="btn" data-close data-i18n="cancel"></button>
-      <button class="btn primary" id="btn-save-account"><i class="fa-solid fa-floppy-disk"></i><span data-i18n="save"></span></button>
+      <button class="btn primary" id="btn-save-account"><i class="fa-solid fa-floppy-disk"></i><span id="btn-save-account-label" data-i18n="save"></span></button>
     </footer>
   </div>
 </div>
@@ -1662,7 +1694,16 @@
       <button class="iconbtn" id="btn-close-planner-subscriptions" type="button"><i class="fa-solid fa-xmark"></i></button>
     </header>
     <div class="body planner-subscriptions-body">
-      <section class="planner-google-section">
+      <div class="field planner-calendar-provider-field">
+        <label for="planner-calendar-provider" data-i18n="planner.caldavProviderType"></label>
+        <select id="planner-calendar-provider">
+          <option value="icloud" data-i18n="planner.caldavApple"></option>
+          <option value="caldav" data-i18n="planner.caldavGeneric"></option>
+          <option value="google" data-i18n="planner.googleCalendar"></option>
+          <option value="ics" data-i18n="planner.internetCalendars"></option>
+        </select>
+      </div>
+      <section class="planner-google-section" id="planner-provider-google">
         <div class="planner-google-head">
           <div class="planner-google-heading">
             <span class="planner-google-mark"><i class="fa-brands fa-google"></i></span>
@@ -1683,7 +1724,14 @@
             <button class="btn hidden" id="btn-planner-google-cancel" type="button"><i class="fa-solid fa-xmark"></i><span data-i18n="planner.googleCancelConnection"></span></button>
             <button class="btn primary" id="btn-planner-google-connect" type="button"><i class="fa-brands fa-google"></i><span data-i18n="planner.googleConnect"></span></button>
           </div>
-          <div class="planner-google-help"><i class="fa-solid fa-circle-info"></i><span data-i18n="planner.googleClientIdHelp"></span></div>
+          <div class="planner-google-help" id="planner-google-manual-help"><i class="fa-solid fa-circle-info"></i><span data-i18n="planner.googleClientIdHelp"></span></div>
+          <div id="planner-google-credential-tools" class="planner-google-help" style="flex-wrap:wrap;align-items:center">
+            <input id="planner-google-credentials-file" type="file" accept=".json,application/json" class="hidden">
+            <button type="button" class="btn compact" id="btn-planner-google-console"><i class="fa-solid fa-arrow-up-right-from-square"></i><span data-i18n="planner.googleConsoleOpen"></span></button>
+            <button type="button" class="btn compact" id="btn-planner-google-import"><i class="fa-solid fa-file-import"></i><span data-i18n="planner.googleCredentialsImport"></span></button>
+          </div>
+          <div class="planner-google-help hidden" id="planner-google-managed-help"><i class="fa-solid fa-shield-halved"></i><span data-i18n="planner.googleManagedClient"></span></div>
+          <div class="planner-google-help"><i class="fa-solid fa-arrows-rotate"></i><span data-i18n="planner.googleWriteHelp"></span></div>
         </div>
         <div id="planner-google-mock" class="planner-google-mock hidden">
           <div class="planner-google-mock-copy"><i class="fa-solid fa-flask"></i><div><strong data-i18n="planner.googleMockTitle"></strong><small data-i18n="planner.googleMockHelp"></small></div></div>
@@ -1700,6 +1748,32 @@
         <div id="planner-google-empty" class="planner-google-empty hidden"><i class="fa-brands fa-google"></i><span data-i18n="planner.googleNoConnections"></span></div>
         <div id="planner-google-status" class="planner-subscription-status" role="status" aria-live="polite"></div>
       </section>
+      <section id="planner-provider-caldav" class="planner-caldav-section hidden">
+        <p id="planner-caldav-ics-warning" class="planner-caldav-help hidden" role="status"></p>
+        <div id="planner-caldav-form" class="planner-caldav-form">
+          <div class="field hidden" id="planner-caldav-server-field"><label for="planner-caldav-server" data-i18n="planner.caldavServer"></label><input id="planner-caldav-server" type="url" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="https://…"></div>
+          <div class="field"><label for="planner-caldav-user" id="planner-caldav-user-label" data-i18n="planner.caldavAppleId"></label><input id="planner-caldav-user" type="text" maxlength="320" autocomplete="off" spellcheck="false"></div>
+          <div class="field"><label for="planner-caldav-password" id="planner-caldav-password-label" data-i18n="planner.caldavAppPassword"></label>
+            <div class="security-password-input-wrap">
+              <input id="planner-caldav-password" type="password" maxlength="512" autocomplete="new-password" spellcheck="false">
+              <button class="security-password-toggle" type="button" data-password-toggle="planner-caldav-password" data-i18n-title="security.showPassword"><i class="fa-solid fa-eye"></i></button>
+            </div>
+          </div>
+          <div class="planner-caldav-help" id="planner-caldav-apple-help"><span data-i18n="planner.caldavAppleHelp"></span> <button type="button" class="btn compact" id="btn-planner-caldav-apple" data-i18n="planner.caldavAppleLink"></button></div>
+          <div class="field"><label for="planner-caldav-name" data-i18n="planner.subscriptionName"></label><input id="planner-caldav-name" type="text" maxlength="240" autocomplete="off"></div>
+          <div class="field"><label for="planner-caldav-refresh" data-i18n="planner.refreshInterval"></label><input type="number" id="planner-caldav-refresh" min="5" max="1440" step="1" value="15"><small data-i18n="planner.caldavIntervalHelp"></small></div>
+          <div id="planner-caldav-discovery" class="planner-caldav-discovery hidden"></div>
+          <div class="planner-caldav-actions">
+            <button class="btn hidden" id="btn-planner-caldav-cancel" type="button" data-i18n="cancel"></button>
+            <button class="btn" id="btn-planner-caldav-test" type="button" data-i18n="planner.caldavTest"></button>
+            <button class="btn primary hidden" id="btn-planner-caldav-add" type="button" data-i18n="planner.caldavAdd"></button>
+          </div>
+        </div>
+        <div class="planner-subscriptions-list-head"><strong data-i18n="planner.caldavAccounts"></strong></div>
+        <div id="planner-caldav-connections"></div>
+        <div id="planner-caldav-status" class="planner-subscription-status" role="status" aria-live="polite"></div>
+      </section>
+      <div id="planner-provider-ics">
       <div class="planner-external-separator"><span data-i18n="planner.internetCalendars"></span></div>
       <div class="planner-subscription-form">
         <div class="field planner-subscription-url"><label for="planner-subscription-url" data-i18n="planner.subscriptionUrl"></label><input id="planner-subscription-url" type="url" autocomplete="off" placeholder="webcal://… / https://…"></div>
@@ -1730,6 +1804,7 @@
       <div id="planner-subscriptions-list" class="planner-subscriptions-list"></div>
       <div id="planner-subscriptions-empty" class="planner-subscriptions-empty hidden"><i class="fa-solid fa-link-slash"></i><span data-i18n="planner.noSubscriptions"></span></div>
       <div id="planner-subscription-status" class="planner-subscription-status"></div>
+      </div>
     </div>
     <footer><button class="btn primary" id="btn-close-planner-subscriptions-footer" type="button" data-i18n="close"></button></footer>
   </div>
@@ -1749,6 +1824,7 @@
 <script src="js/i18n.js"></script>
 <script src="js/maillist.js"></script>
 <script src="js/viewer.js"></script>
+<script src="js/mail_provider_setup.js"></script>
 <script src="js/app.js"></script>
 <script src="js/outbox.js"></script>
 <script src="js/planner.js"></script>

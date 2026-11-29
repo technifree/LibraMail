@@ -13,6 +13,7 @@ const { simpleParser } = require('mailparser');
 
 const db = require('./lib/db');
 const imap = require('./lib/imap');
+const gmailPolicy = require('./lib/mail_gmail_policy');
 const imapMigration = require('./lib/imap_migration');
 const imapMigrationHistory = require('./lib/imap_migration_history');
 const pop3 = require('./lib/pop3');
@@ -30,6 +31,8 @@ const calendarGoogleSync = require('./lib/calendar_google_sync');
 const calendarGoogleOAuth = require('./lib/calendar_google_oauth');
 const calendarGoogleMock = require('./lib/calendar_google_mock');
 const calendarGoogleWrite = require('./lib/calendar_google_write');
+const { createCalDavRuntime, isCalDav } = require('./lib/calendar_caldav_runtime');
+const caldavCredentials = require('./lib/calendar_caldav_credentials');
 const credentialStore = require('./lib/credential_store');
 const mailStore = require('./lib/mail_store');
 const masterPassword = require('./lib/master_password');
@@ -40,7 +43,7 @@ const atomicFile = require('./lib/atomic_file');
 const composeAttachments = require('./lib/compose_attachments');
 
 const PORT = 47800;
-const APP_VERSION = '0.6.4';
+const APP_VERSION = '0.7.0';
 const ROOT = path.resolve(__dirname, '..');
 
 // LibraMail 0.4.8 — séparation programme / données utilisateur.
@@ -400,6 +403,7 @@ const SECURITY_SERVICE_SECRETS = [
   mailStore.MASTER_SECRET,
   credentialStore.CALENDAR_OAUTH_SERVICE_SECRET,
   credentialStore.CALENDAR_OAUTH_CLIENT_SECRET_SERVICE_SECRET,
+  credentialStore.CALENDAR_CALDAV_SERVICE_SECRET,
 ];
 
 function securityAccountIds({ fromDisk = false } = {}) {
@@ -414,7 +418,7 @@ function securityAccountIds({ fromDisk = false } = {}) {
 function assertSecurityMigrationReady() {
   if (!runtimeInitialized) throw new Error('Données LibraMail non initialisées');
   if (activeSyncs.size || activeCleanups.size || folderMaintenanceOperation
-      || scheduledSendBusy || calendarSubscriptionSyncBusy) {
+      || scheduledSendBusy || calendarSubscriptionSyncBusy || caldavRuntime.busy() || googleCalendarOperations.size) {
     throw new Error('Une opération est en cours. Réessayez dans quelques instants.');
   }
   const legacy = accounts.filter(account => account?.id && account.credentials?.store !== 'system');
@@ -459,6 +463,24 @@ let calendarSubscriptionSyncBusy = false;
 let shuttingDown = false;
 let maintenanceOperation = null;
 let folderMaintenanceOperation = null;
+let caldavTimer = null;
+let caldavInitialTimer = null;
+const caldavRuntime = createCalDavRuntime({
+  db, credentials: caldavCredentials,
+  available: () => runtimeInitialized && !masterPassword.isLocked() && !maintenanceOperation && !shuttingDown,
+  onChange: data => {
+    if (data.removed || data.action === 'caldav-removed' || data.action === 'caldav-selection') cleanupOrphanCalendarAttachmentFiles();
+    broadcast('calendar.changed', data);
+    broadcast('calendar.caldav.changed', data);
+  },
+});
+function isCalDavCalendar(id) {
+  const calendar = db.getCalendarRemoteCalendar(id);
+  return Boolean(calendar && isCalDav(db.getCalendarConnection(calendar.connectionId)));
+}
+function assertCalDavReadOnly(id) {
+  if (id && isCalDavCalendar(id)) throw new Error('CalDAV: READ_ONLY_UNTIL_WRITE_PHASE');
+}
 let startupSyncTriggered = false;
 let serverReady = false;
 let resolveStartupMigration;
@@ -575,6 +597,8 @@ function cacheGoogleCalendarAccessToken(connectionId, accessToken, expiresIn = 0
 }
 
 async function googleCalendarAccessToken(connection, { forceRefresh = false } = {}) {
+  const generation = googleCalendarGeneration;
+  assertGoogleCalendarRuntime(generation);
   if (!connection || connection.provider !== 'google') {
     throw new Error('Connexion Google Calendar invalide');
   }
@@ -606,6 +630,10 @@ async function googleCalendarAccessToken(connection, { forceRefresh = false } = 
       clientSecret,
       refreshToken,
     });
+    // A refresh may finish after lock, credential migration or restore. Never
+    // write its rotated token or repopulate the cache in a different runtime.
+    assertGoogleCalendarRuntime(generation);
+    if (googleCalendarTokenCache.get(Number(connection.id)) !== state) throw new Error('Google Calendar : opération interrompue');
     if (refreshed.refreshToken && refreshed.refreshToken !== refreshToken) {
       credentialStore.writeCalendarOAuthRefreshToken(credentialKey, refreshed.refreshToken);
     }
@@ -617,7 +645,7 @@ async function googleCalendarAccessToken(connection, { forceRefresh = false } = 
     return await state.refreshPromise;
   } finally {
     const current = googleCalendarTokenCache.get(Number(connection.id));
-    if (current) current.refreshPromise = null;
+    if (current === state) current.refreshPromise = null;
   }
 }
 
@@ -670,7 +698,32 @@ async function connectGoogleCalendarMock() {
   };
 }
 
+const googleCalendarOperations = new Set();
+let googleCalendarGeneration = 0;
+function assertGoogleCalendarRuntime(generation = googleCalendarGeneration) {
+  if (generation !== googleCalendarGeneration || !runtimeInitialized || masterPassword.isLocked() || maintenanceOperation || shuttingDown) throw new Error('Google Calendar : opération interrompue');
+}
+function assertGoogleCalendarIdle(id) {
+  if (googleCalendarOperations.has(Number(id))) throw new Error('Google Calendar : synchronisation ou opération en cours');
+}
+async function runGoogleCalendarOperation(id, task) {
+  id = Number(id);
+  assertGoogleCalendarIdle(id);
+  const generation = googleCalendarGeneration;
+  const assertActive = () => assertGoogleCalendarRuntime(generation);
+  assertActive();
+  googleCalendarOperations.add(id);
+  try { return await task(assertActive); } finally { googleCalendarOperations.delete(id); }
+}
+function runGoogleCalendarWrite(remoteCalendarId, task) {
+  const calendar = db.getCalendarRemoteCalendar(remoteCalendarId);
+  if (!calendar || db.getCalendarConnection(calendar.connectionId)?.provider !== 'google') throw new Error('Calendrier Google introuvable');
+  return runGoogleCalendarOperation(calendar.connectionId, task);
+}
 async function syncGoogleCalendarConnection(connectionId) {
+  return runGoogleCalendarOperation(connectionId, assertActive => syncGoogleCalendarConnectionUnlocked(connectionId, assertActive));
+}
+async function syncGoogleCalendarConnectionUnlocked(connectionId, assertActive) {
   const connection = db.getCalendarConnection(connectionId);
   if (!connection) throw new Error('Connexion calendrier introuvable');
   if (connection.provider !== 'google') throw new Error('Cette connexion calendrier n’est pas Google');
@@ -686,6 +739,7 @@ async function syncGoogleCalendarConnection(connectionId) {
   const engine = calendarGoogleSync.createGoogleCalendarSyncEngine({
     db,
     client,
+    assertActive,
     onProgress: progress => broadcast('calendar.google.sync.progress', {
       connectionId: connection.id,
       label,
@@ -760,9 +814,12 @@ function updateGoogleCalendarConnectionIdentity(connectionId, loginHint = '') {
 }
 
 function startInitialGoogleCalendarSync(connectionId, loginHint = '') {
+  const generation = googleCalendarGeneration;
   setImmediate(async () => {
     try {
+      assertGoogleCalendarRuntime(generation);
       await syncGoogleCalendarConnection(connectionId);
+      assertGoogleCalendarRuntime(generation);
       const connection = updateGoogleCalendarConnectionIdentity(connectionId, loginHint);
       broadcast('calendar.google.changed', {
         action: 'initial-sync-complete',
@@ -771,6 +828,8 @@ function startInitialGoogleCalendarSync(connectionId, loginHint = '') {
         error: connection?.lastError || '',
       });
     } catch (error) {
+      // Do not touch a closed or restored database from a delayed callback.
+      try { assertGoogleCalendarRuntime(generation); } catch { return; }
       const current = db.getCalendarConnection(connectionId);
       broadcast('calendar.google.changed', {
         action: 'initial-sync-error',
@@ -792,6 +851,8 @@ async function completeGoogleCalendarOAuth({
   redirectUri,
   isActive = null,
 } = {}) {
+  const generation = googleCalendarGeneration;
+  assertGoogleCalendarRuntime(generation);
   if (typeof isActive === 'function' && !isActive()) {
     throw new Error('Connexion Google interrompue');
   }
@@ -806,7 +867,7 @@ async function completeGoogleCalendarOAuth({
   if (typeof isActive === 'function' && !isActive()) {
     throw new Error('Connexion Google interrompue');
   }
-  if (masterPassword.isLocked()) throw new Error('LibraMail a été verrouillé pendant la connexion Google');
+  assertGoogleCalendarRuntime(generation);
   if (!tokens.refreshToken) {
     throw new Error('Google n’a pas fourni de refresh token. Relancez la connexion et accordez l’accès demandé.');
   }
@@ -866,6 +927,7 @@ const googleCalendarOAuthManager = calendarGoogleOAuth.createGoogleOAuthFlowMana
 });
 
 function stopGoogleCalendarSensitiveRuntime(reason = 'Opération de sécurité en cours') {
+  googleCalendarGeneration++;
   googleCalendarOAuthManager.cancelAll(reason);
   clearGoogleCalendarTokenCache();
 }
@@ -1062,6 +1124,28 @@ function syncDiagnosticCategory(error) {
   if (/econnreset|epipe|network|socket|réseau|connection closed|disconnected/.test(`${code} ${message}`)) return 'network';
   if (/sqlite|database|disk|storage|chiffr|encrypt|decrypt|index/.test(message)) return 'storage';
   return 'server';
+}
+
+// Ne jamais transmettre le texte brut d'une erreur d'authentification Gmail
+// au client RPC : les bibliothèques peuvent y inclure une réponse serveur.
+function accountConnectionError(protocol, account, error) {
+  const kind = String(protocol).toLowerCase();
+  const host = String(account?.[kind]?.host || '').trim().toLowerCase();
+  if (!['imap', 'pop3', 'smtp'].includes(kind) || host !== `${kind}.gmail.com`) {
+    return new Error(`${protocol} : ${error.message}`);
+  }
+  const detail = [error?.code, error?.responseCode, error?.responseStatus,
+    error?.serverResponseCode, error?.responseText, error?.response, error?.message]
+    .filter(value => typeof value === 'string' || typeof value === 'number').join(' ').toLowerCase();
+  let reason = 'SERVER';
+  if (/5\.7\.9|application[- ]specific password|app password required/.test(detail)) reason = 'APP_PASSWORD';
+  else if (/certificate|certificat|self[- ]signed|\btls\b|\bssl\b|err_tls|unable_to_verify|cert_/.test(detail)) reason = 'TLS';
+  else if (/etimedout|esockettimedout|timed?\s*out|timeout/.test(detail)) reason = 'TIMEOUT';
+  else if (/enotfound|eai_again|edns|\bdns\b/.test(detail)) reason = 'DNS';
+  else if (/econnrefused|econnreset|ehostunreach|enetunreach|epipe|connection refused|connection closed|socket hang up/.test(detail)) reason = 'NETWORK';
+  else if (error?.authenticationFailed === true || /eauth|authenticationfailed|authentication failed|invalid credentials|invalid login|badcredentials|5\.7\.8|\b535\b|\b534\b/.test(detail)) reason = 'AUTH';
+  else if (/4\.7\.|\b421\b|rate.limit|too many|temporar/.test(detail)) reason = 'TEMPORARY';
+  return new Error(`GMAIL_SETUP_${kind.toUpperCase()}_${reason}`);
 }
 
 async function syncRole(account, folder, role, source, signal = null) {
@@ -1489,7 +1573,8 @@ function resolveSelection(items) {
 
 function selectionItemsForView(target = {}, conversationMode = true) {
   const filters = markReadFiltersForView(target);
-  const useConversations = conversationMode !== false;
+  // Never expand a sender selection to a conversation.
+  const useConversations = target.type !== 'sender' && conversationMode !== false;
   const counts = useConversations
     ? db.countConversations(filters)
     : db.countMessages(filters);
@@ -1546,6 +1631,20 @@ function markReadFiltersForView(target = {}) {
     spam: 0,
     excludeLocalFolders: true,
   };
+
+  if (type === 'sender') {
+    const fromAddress = target.fromAddress;
+    if (typeof fromAddress !== 'string' || fromAddress.length > 320 || !/^[^\s<>@]+@[^\s<>@]+$/.test(fromAddress)) {
+      throw new Error('Invalid sender address');
+    }
+    const senderFilters = { fromAddress, folderRoles: ['inbox', 'other', 'junk'], spam: null, excludeLocalFolders: false };
+    if (target.scope === 'account') {
+      const accountId = String(target.accountId || '');
+      if (!getAccount(accountId)) throw new Error('Invalid account');
+      senderFilters.accountId = accountId;
+    } else if (target.scope !== 'all') throw new Error('Invalid sender scope');
+    return senderFilters;
+  }
 
   if (type === 'unified') return filters;
 
@@ -1774,7 +1873,28 @@ async function resolveSenderIconsForEmails(emails = []) {
   return result;
 }
 
-async function moveMessagesToTrash(messages, { source = 'manual', onProgress = null } = {}) {
+// A sender-filter deletion must never expand threads or include a row that
+// has left the filter since selection (in particular a row now in Trash).
+function resolveSenderDeletion(items, target) {
+  const filters = markReadFiltersForView(target);
+  if (target.type !== 'sender' || !Array.isArray(items) || items.some(item =>
+      item?.type !== 'message' || !Number.isSafeInteger(Number(item.id)) || Number(item.id) <= 0)) {
+    throw new Error('Invalid sender selection');
+  }
+  const ids = [...new Set(items.map(item => Number(item.id)))];
+  const messages = db.getMessagesByIds(ids);
+  // Match SQLite NOCASE (ASCII case folding); do not broaden to names or domains.
+  const fold = value => String(value || '').replace(/[A-Z]/g, c => c.toLowerCase());
+  if (messages.length !== ids.length || messages.some(message =>
+      fold(message.from_addr) !== fold(filters.fromAddress)
+      || !filters.folderRoles.includes(message.folder_role)
+      || (filters.accountId && message.account_id !== filters.accountId))) {
+    throw new Error('SENDER_SELECTION_CHANGED');
+  }
+  return messages;
+}
+
+async function moveMessagesToTrash(messages, { source = 'manual', onProgress = null, trashOnly = false } = {}) {
   const total = Array.isArray(messages) ? messages.length : 0;
   let completed = 0;
   const succeededIds = [];
@@ -1782,10 +1902,23 @@ async function moveMessagesToTrash(messages, { source = 'manual', onProgress = n
   const localDeletedIds = [];
   const affectedAccounts = new Set();
   const errors = [];
+  const gmailMaps = new Map();
 
   // Plusieurs dossiers IMAP peuvent être traités en parallèle, sans ouvrir
   // plus de trois connexions simultanées pour préserver les serveurs.
   const groups = groupMessages(messages);
+  // Capture the UID namespace before the first network await. A stale UID
+  // must never identify a different message after a mailbox has been rebuilt.
+  const senderUidValidity = new Map();
+  const senderSnapshots = new Map();
+  if (trashOnly) for (const group of groups) {
+    const first = group[0];
+    const account = getAccount(first.account_id);
+    if (account && account.receiveProtocol !== 'pop3' && !isLocalImportedMessage(first)) {
+      senderUidValidity.set(group, Number(db.getSyncState(account.id, first.folder)?.uidvalidity));
+      for (const message of group) senderSnapshots.set(message.id, { message, group });
+    }
+  }
   let nextGroupIndex = 0;
   await Promise.all(Array.from({ length: Math.min(3, groups.length) }, async () => {
     while (nextGroupIndex < groups.length) {
@@ -1800,6 +1933,23 @@ async function moveMessagesToTrash(messages, { source = 'manual', onProgress = n
       }
 
       try {
+        const assertSenderGroupCurrent = () => {
+          if (!trashOnly) return;
+          const current = new Map(db.getMessagesByIds(group.map(message => message.id)).map(message => [message.id, message]));
+          if (current.size !== group.length || group.some(message => {
+            const row = current.get(message.id);
+            return !row || !['inbox', 'other', 'junk'].includes(row.folder_role)
+              || row.account_id !== message.account_id || row.folder !== message.folder
+              || row.uid !== message.uid || row.from_addr !== message.from_addr;
+          })) throw new Error('SENDER_SELECTION_CHANGED');
+          if (senderUidValidity.has(group)) {
+            const expected = senderUidValidity.get(group);
+            if (!Number.isSafeInteger(expected) || expected <= 0 || Number(db.getSyncState(account.id, first.folder)?.uidvalidity) !== expected) {
+              throw new Error('SENDER_SELECTION_CHANGED');
+            }
+          }
+        };
+        assertSenderGroupCurrent();
         if (isLocalImportedMessage(first)) {
           const ids = group.map(message => message.id);
           if (first.folder_role === 'trash') localDeletedIds.push(...ids);
@@ -1808,7 +1958,17 @@ async function moveMessagesToTrash(messages, { source = 'manual', onProgress = n
             localMovedIds.push(...ids);
           }
         } else {
-          const folders = await ensureFolderMap(account);
+          // Refresh Gmail's authoritative special-use map once per account
+          // and operation, even if a legacy map is already cached.
+          const gmail = gmailPolicy.isGmailImap(account);
+          if (gmail && !gmailMaps.has(account.id)) {
+            gmailMaps.set(account.id, ensureFolderMap(account, { force: true }));
+          }
+          const folders = gmail ? await gmailMaps.get(account.id) : await ensureFolderMap(account, { force: trashOnly });
+          assertSenderGroupCurrent();
+          if (trashOnly && account.receiveProtocol !== 'pop3' && (!folders.trash || first.folder === folders.trash)) {
+            throw new Error('SENDER_TRASH_UNAVAILABLE');
+          }
           if (account.receiveProtocol === 'pop3') {
             const ids = group.map(message => message.id);
             if (first.folder_role === 'trash') localDeletedIds.push(...ids);
@@ -1818,10 +1978,23 @@ async function moveMessagesToTrash(messages, { source = 'manual', onProgress = n
             }
           } else {
             const uids = group.map(message => message.uid);
-            if (first.folder_role === 'trash' || !folders.trash || first.folder === folders.trash) {
+            if (gmail) {
+              const mode = gmailPolicy.deletionMode(folders, first);
+              // All rows share a folder, but stale local roles must not turn a
+              // normal deletion into a permanent deletion.
+              if (!group.every(message => gmailPolicy.deletionMode(folders, message) === mode)) {
+                throw new Error('Dossier Gmail incohérent. Actualisez le compte.');
+              }
+              if (trashOnly && mode === 'delete') throw new Error('SENDER_TRASH_UNAVAILABLE');
+              if (mode === 'delete') await imap.deleteUids(account, first.folder, uids);
+              else {
+                await imap.moveUids(account, first.folder, uids, folders.trash, trashOnly ? { expectedUidValidity: senderUidValidity.get(group) } : undefined);
+                affectedAccounts.add(account.id);
+              }
+            } else if (first.folder_role === 'trash' || !folders.trash || first.folder === folders.trash) {
               await imap.deleteUids(account, first.folder, uids);
             } else {
-              await imap.moveUids(account, first.folder, uids, folders.trash);
+              await imap.moveUids(account, first.folder, uids, folders.trash, trashOnly ? { expectedUidValidity: senderUidValidity.get(group) } : undefined);
               affectedAccounts.add(account.id);
             }
             succeededIds.push(...group.map(message => message.id));
@@ -1836,7 +2009,24 @@ async function moveMessagesToTrash(messages, { source = 'manual', onProgress = n
     }
   }));
 
-  const removed = db.deleteMessages([...succeededIds, ...localDeletedIds]);
+  // SQLite rowids can be reused when a concurrent sync rebuilds a folder.
+  // Do not remove a replacement cache row after an earlier MOVE succeeded.
+  let confirmedIds = succeededIds;
+  if (trashOnly && succeededIds.length) {
+    const currentRows = db.getMessagesByIds(succeededIds);
+    const currentValidity = new Map();
+    confirmedIds = currentRows.filter(row => {
+      const snapshot = senderSnapshots.get(row.id);
+      if (!snapshot) return false;
+      const { message, group } = snapshot;
+      if (!currentValidity.has(group)) currentValidity.set(group, Number(db.getSyncState(message.account_id, message.folder)?.uidvalidity));
+      return currentValidity.get(group) === senderUidValidity.get(group)
+        && row.account_id === message.account_id && row.folder === message.folder
+        && row.uid === message.uid && row.from_addr === message.from_addr
+        && row.folder_role === message.folder_role;
+    }).map(row => row.id);
+  }
+  const removed = db.deleteMessages([...confirmedIds, ...localDeletedIds]);
   removeLocalFiles(removed);
 
   // Le déplacement a déjà été confirmé par le serveur. Ne pas bloquer
@@ -1995,7 +2185,11 @@ async function emptyTrash({ source = 'manual', onProgress = null } = {}) {
     }
 
     let folders;
-    try { folders = await ensureFolderMap(account); }
+    const gmail = gmailPolicy.isGmailImap(account);
+    try {
+      folders = await ensureFolderMap(account, { force: gmail });
+      if (gmail) gmailPolicy.requireTrash(folders);
+    }
     catch (error) {
       errors.push({ accountId: account.id, error: error.message });
       continue;
@@ -2015,7 +2209,7 @@ async function emptyTrash({ source = 'manual', onProgress = null } = {}) {
 
     const candidates = new Set();
     if (folders.trash) candidates.add(folders.trash);
-    for (const group of localByAccountFolder.values()) {
+    for (const group of gmail ? [] : localByAccountFolder.values()) {
       if (group[0]?.account_id === account.id && !isLocalImportedMessage(group[0])) {
         candidates.add(group[0].folder);
       }
@@ -2199,6 +2393,10 @@ async function syncAllCalendarSubscriptions({ announce = false, dueOnly = false 
 
 
 function stopAccountRuntime() {
+  if (caldavTimer) clearInterval(caldavTimer);
+  if (caldavInitialTimer) clearTimeout(caldavInitialTimer);
+  caldavTimer = caldavInitialTimer = null;
+  caldavRuntime.stop();
   cancelActiveSyncs();
   for (const timer of syncTimers.values()) clearInterval(timer);
   syncTimers.clear();
@@ -2212,6 +2410,13 @@ function stopAccountRuntime() {
 }
 
 function startAccountRuntime({ resolveFolders = false } = {}) {
+  if (caldavTimer) clearInterval(caldavTimer);
+  if (caldavInitialTimer) clearTimeout(caldavInitialTimer);
+  const syncCalDavDue = () => caldavRuntime.syncAll({ dueOnly: true }).catch(() => {});
+  caldavTimer = setInterval(syncCalDavDue, 60000);
+  caldavTimer.unref?.();
+  caldavInitialTimer = setTimeout(syncCalDavDue, 5000);
+  caldavInitialTimer.unref?.();
   for (const account of accounts) {
     if (resolveFolders) initializeAccount(account).catch(() => {});
     else {
@@ -2248,6 +2453,8 @@ function backupTimestamp(date = new Date()) {
 }
 
 function ensureMaintenanceAvailable() {
+  if (googleCalendarOperations.size) throw new Error('Google Calendar : synchronisation ou opération en cours');
+  if (caldavRuntime.busy()) throw new Error('CalDAV: SYNC_BUSY');
   if (maintenanceOperation) throw new Error('Une opération de sauvegarde ou de restauration est déjà en cours');
   if (folderMaintenanceOperation) throw new Error('Une opération de maintenance des dossiers est en cours');
   if (activeSyncs.size) {
@@ -2259,6 +2466,7 @@ async function withMaintenance(kind, task) {
   await startupMigrationPromise;
   ensureMaintenanceAvailable();
   maintenanceOperation = kind;
+  stopGoogleCalendarSensitiveRuntime('Sauvegarde ou restauration en cours');
   stopAccountRuntime();
   if (activeCleanups.size) {
     await Promise.allSettled([...activeCleanups.values()]);
@@ -2281,6 +2489,7 @@ async function withEmlImportMaintenance(task) {
   await startupMigrationPromise;
   ensureMaintenanceAvailable();
   maintenanceOperation = 'eml-import';
+  stopGoogleCalendarSensitiveRuntime('Import EML en cours');
   stopAccountRuntime();
   if (activeCleanups.size) {
     await Promise.allSettled([...activeCleanups.values()]);
@@ -3048,6 +3257,7 @@ const methods = {
   'security.changePassword': async ({ currentPassword = '', newPassword = '' } = {}) => {
     if (!masterPassword.isEnabled()) throw new Error('Le mot de passe principal n’est pas activé');
     if (masterPassword.isLocked()) throw new Error('LibraMail est verrouillé');
+    caldavRuntime.stop();
     stopGoogleCalendarSensitiveRuntime('Modification du mot de passe principal');
     masterPassword.changePassword(currentPassword, newPassword);
     const state = { ...masterPassword.status(), runtimeReady: runtimeInitialized };
@@ -3180,6 +3390,12 @@ const methods = {
 
   'accounts.add': async input => {
     validateAccountInput(input);
+    // Un mot de passe classique n'authentifie plus Outlook.com. Tant que le
+    // support Microsoft OAuth2 est hors périmètre 0.7.0, refuser ce compte
+    // au lieu de conserver une configuration vouée à échouer lors de la relève.
+    if (providerKeyForAccount(input) === 'outlook') {
+      throw new Error('Les comptes Outlook/Hotmail/Microsoft 365 nécessitent OAuth2 et ne sont pas pris en charge par LibraMail 0.7.0.');
+    }
     const receiveProtocol = String(input.receiveProtocol || 'imap').toLowerCase() === 'pop3' ? 'pop3' : 'imap';
     const incomingInput = receiveProtocol === 'pop3' ? input.pop3 : input.imap;
     const incomingPassword = String(incomingInput?.pass || '');
@@ -3218,13 +3434,13 @@ const methods = {
       syncIntervalMinutes: input.syncIntervalMinutes ?? 5,
       spamRetentionDays: input.spamRetentionDays ?? 30,
     });
-    await smtp.verify(account).catch(error => { throw new Error('SMTP : ' + error.message); });
+    await smtp.verify(account).catch(error => { throw accountConnectionError('SMTP', account, error); });
     if (receiveProtocol === 'pop3') {
-      await pop3.verify(account).catch(error => { throw new Error('POP3 : ' + error.message); });
+      await pop3.verify(account).catch(error => { throw accountConnectionError('POP3', account, error); });
       account.folderMap = { inbox: 'INBOX', sent: 'Local/Sent', trash: 'Local/Trash', junk: 'Local/Junk' };
     } else {
       account.folderMap = await imap.resolveFolderMap(account)
-        .catch(error => { throw new Error('IMAP : ' + error.message); });
+        .catch(error => { throw accountConnectionError('IMAP', account, error); });
     }
 
     try {
@@ -3294,13 +3510,13 @@ const methods = {
       spamRetentionDays: input.spamRetentionDays ?? current.spamRetentionDays,
     });
 
-    await smtp.verify(candidate).catch(error => { throw new Error('SMTP : ' + error.message); });
+    await smtp.verify(candidate).catch(error => { throw accountConnectionError('SMTP', candidate, error); });
     if (receiveProtocol === 'pop3') {
-      await pop3.verify(candidate).catch(error => { throw new Error('POP3 : ' + error.message); });
+      await pop3.verify(candidate).catch(error => { throw accountConnectionError('POP3', candidate, error); });
       candidate.folderMap = { inbox: 'INBOX', sent: 'Local/Sent', trash: 'Local/Trash', junk: 'Local/Junk' };
     } else {
       candidate.folderMap = await imap.resolveFolderMap(candidate)
-        .catch(error => { throw new Error('IMAP : ' + error.message); });
+        .catch(error => { throw accountConnectionError('IMAP', candidate, error); });
     }
 
     try {
@@ -3743,9 +3959,9 @@ const methods = {
     }
     return { processed: messages.length, flag, value: Boolean(value) };
   },
-  'messages.batchDelete': async ({ items }) => {
-    const messages = resolveSelection(items);
-    return moveMessagesToTrash(messages, { source: 'batch-delete' });
+  'messages.batchDelete': async ({ items, senderView }) => {
+    const messages = senderView ? resolveSenderDeletion(items, senderView) : resolveSelection(items);
+    return moveMessagesToTrash(messages, { source: 'batch-delete', trashOnly: Boolean(senderView) });
   },
   'messages.restore': async ({ id }) => {
     const messages = resolveTrashRestoreSelection([{ type: 'message', id }]);
@@ -3887,16 +4103,18 @@ const methods = {
   // ---------- Planning / calendrier ----------
   'calendar.list': async params => db.listCalendarEvents(params || {}),
   'calendar.get': async ({ id }) => db.getCalendarEvent(id),
-  'calendar.save': async ({ id = null, event } = {}) => {
+  'calendar.save': async ({ id = null, event, expectedEtag } = {}) => {
     const numericId = Number(id) || null;
     const requestedRemoteCalendarId = Number(event?.remoteCalendarId) || null;
+    assertCalDavReadOnly(requestedRemoteCalendarId);
     const writeEngine = googleCalendarWriteEngine();
 
     if (numericId) {
       const existing = db.getCalendarEvent(numericId);
       if (!existing) throw new Error('Rendez-vous introuvable');
       if (existing.remoteCalendarId) {
-        const result = await writeEngine.updateEvent(numericId, event || {});
+        assertCalDavReadOnly(existing.remoteCalendarId);
+        const result = await runGoogleCalendarWrite(existing.remoteCalendarId, assertActive => writeEngine.updateEvent(numericId, event || {}, {expectedEtag,assertActive}));
         if (result.conflict) {
           broadcast('calendar.changed', { action: 'google-write-conflict', id: numericId });
           return { ...(result.event || { id: numericId }), googleConflict: true, googleRemoved: Boolean(result.removed) };
@@ -3914,7 +4132,7 @@ const methods = {
     }
 
     if (requestedRemoteCalendarId) {
-      const result = await writeEngine.createEvent(requestedRemoteCalendarId, event || {});
+      const result = await runGoogleCalendarWrite(requestedRemoteCalendarId, assertActive => writeEngine.createEvent(requestedRemoteCalendarId, event || {}, {assertActive}));
       broadcast('calendar.changed', { action: 'google-created', id: result.event.id });
       broadcast('calendar.google.changed', { action: 'event-created', remoteCalendarId: requestedRemoteCalendarId });
       return result.event;
@@ -3924,11 +4142,12 @@ const methods = {
     broadcast('calendar.changed', { action: 'created', id: saved.id });
     return saved;
   },
-  'calendar.remove': async ({ id } = {}) => {
+  'calendar.remove': async ({ id, expectedEtag } = {}) => {
     const numericId = Number(id);
     const existing = db.getCalendarEvent(numericId);
     if (existing?.remoteCalendarId) {
-      const result = await googleCalendarWriteEngine().deleteEvent(numericId);
+      assertCalDavReadOnly(existing.remoteCalendarId);
+      const result = await runGoogleCalendarWrite(existing.remoteCalendarId, assertActive => googleCalendarWriteEngine().deleteEvent(numericId, {expectedEtag,assertActive}));
       if (result.conflict) {
         broadcast('calendar.changed', { action: 'google-delete-conflict', id: numericId });
         return { removed: false, conflict: true, event: result.event || null, googleRemoved: Boolean(result.removed) };
@@ -3949,9 +4168,11 @@ const methods = {
   },
   // ---------- Google Calendar authentifié 0.6.0 ----------
   'calendar.connections.list': async () => db.listCalendarConnections(),
-  'calendar.remoteCalendars.list': async ({ connectionId = null, selectedOnly = false } = {}) =>
-    db.listCalendarRemoteCalendars({ connectionId, selectedOnly }),
+  'calendar.remoteCalendars.list': async ({ connectionId = null, selectedOnly = false, includeCachedCount = false } = {}) =>
+    db.listCalendarRemoteCalendars({ connectionId, selectedOnly, includeCachedCount:includeCachedCount === true && Number(connectionId)>0 }),
   'calendar.remoteCalendars.select': async ({ id, selected = true } = {}) => {
+    if (isCalDavCalendar(id)) return caldavRuntime.select(id, selected);
+    assertGoogleCalendarIdle(db.getCalendarRemoteCalendar(id)?.connectionId);
     const result = db.setCalendarRemoteCalendarSelected(id, Boolean(selected));
     if (result.removedEvents) cleanupOrphanCalendarAttachmentFiles();
     broadcast('calendar.changed', {
@@ -3968,6 +4189,21 @@ const methods = {
     });
     return result;
   },
+
+  // CalDAV authenticated local RPC. C5a uses dedicated conditional writes;
+  // the legacy calendar.save/remove path remains guarded until the UI is ready.
+  'calendar.caldav.preview': async params => caldavRuntime.preview(params),
+  'calendar.caldav.add': async params => caldavRuntime.add(params),
+  'calendar.caldav.configure': async params => caldavRuntime.configure(params),
+  'calendar.caldav.replacePassword': async params => caldavRuntime.replacePassword(params),
+  'calendar.caldav.sync': async ({ id } = {}) => caldavRuntime.sync(id),
+  'calendar.caldav.syncAll': async () => caldavRuntime.syncAll(),
+  'calendar.caldav.syncCalendar': async ({ id } = {}) => caldavRuntime.syncCalendar(id),
+  'calendar.caldav.setColor': async params => caldavRuntime.setColor(params),
+  'calendar.caldav.rediscover': async ({ id } = {}) => caldavRuntime.rediscover(id),
+  'calendar.caldav.event.create': async params => caldavRuntime.write('create', params),
+  'calendar.caldav.event.update': async params => caldavRuntime.write('update', params),
+  'calendar.caldav.event.remove': async params => caldavRuntime.write('remove', params),
 
   'calendar.google.mock.status': async () => {
     const connection = GOOGLE_CALENDAR_MOCK_ENABLED ? googleCalendarMockConnection() : null;
@@ -4014,10 +4250,21 @@ const methods = {
     return result;
   },
 
+  'calendar.google.oauth.config': async () => ({
+    // Identifiant public du client OAuth2, configuré par le responsable du
+    // projet. Aucun secret n'est transmis par cette méthode RPC.
+    clientId: String(process.env.LIBRAMAIL_GOOGLE_CALENDAR_CLIENT_ID || '').trim(),
+  }),
   'calendar.google.oauth.begin': async ({ clientId = '', clientSecret = '', loginHint = '' } = {}) => {
-    const flow = await googleCalendarOAuthManager.begin({ clientId, clientSecret, loginHint });
+    const generation = googleCalendarGeneration;
+    assertGoogleCalendarRuntime(generation);
+    const publicClientId = String(process.env.LIBRAMAIL_GOOGLE_CALENDAR_CLIENT_ID || '').trim();
+    const managedSecret = publicClientId ? String(process.env.LIBRAMAIL_GOOGLE_CALENDAR_CLIENT_SECRET || '').trim() : '';
+    const flow = await googleCalendarOAuthManager.begin({ clientId: publicClientId || clientId, clientSecret: publicClientId ? managedSecret : clientSecret, loginHint });
     try {
+      assertGoogleCalendarRuntime(generation);
       await openExternalWithSystem(flow.authUrl);
+      assertGoogleCalendarRuntime(generation);
     } catch (error) {
       googleCalendarOAuthManager.cancel(flow.id, 'Impossible d’ouvrir le navigateur');
       throw error;
@@ -4035,11 +4282,48 @@ const methods = {
   'calendar.google.sync': async ({ id } = {}) =>
     syncGoogleCalendarConnection(Number(id)),
 
+  'calendar.google.syncCalendar': async ({ id } = {}) => {
+    const calendar = db.getCalendarRemoteCalendar(id);
+    const connection = calendar && db.getCalendarConnection(calendar.connectionId);
+    if (!connection || connection.provider !== 'google' || !connection.enabled || !calendar.selected) throw new Error('Calendrier Google indisponible');
+    return runGoogleCalendarOperation(connection.id, async assertActive => {
+      const engine = calendarGoogleSync.createGoogleCalendarSyncEngine({ db, client:googleCalendarClientForConnection(connection), assertActive });
+      const result = await engine.syncRemoteCalendar(calendar);
+      if (result.removed) cleanupOrphanCalendarAttachmentFiles();
+      broadcast('calendar.changed', {action:'google-synced', remoteCalendarId:calendar.id});
+      broadcast('calendar.google.changed', {action:'synced', connectionId:connection.id, remoteCalendarId:calendar.id});
+      return result;
+    });
+  },
+  'calendar.google.setColor': async ({ id, color } = {}) => {
+    const calendar = db.getCalendarRemoteCalendar(id);
+    if (!calendar || db.getCalendarConnection(calendar.connectionId)?.provider !== 'google') throw new Error('Calendrier Google introuvable');
+    assertGoogleCalendarIdle(calendar.connectionId);
+    const saved = db.setCalendarRemoteCalendarColor(id, color, 'google');
+    broadcast('calendar.changed', {action:'google-color',remoteCalendarId:saved.id});
+    broadcast('calendar.google.changed', {action:'color',connectionId:saved.connectionId});
+    return saved;
+  },
+  'calendar.google.rediscover': async ({ id } = {}) => {
+    const connection = db.getCalendarConnection(id);
+    if (!connection || connection.provider !== 'google' || !connection.enabled) throw new Error('Connexion Google indisponible');
+    return runGoogleCalendarOperation(connection.id, async assertActive => {
+      const engine = calendarGoogleSync.createGoogleCalendarSyncEngine({db,client:googleCalendarClientForConnection(connection),assertActive});
+      const result = await engine.rediscover(connection.id);
+      broadcast('calendar.changed', {action:'google-discovery',connectionId:connection.id});
+      broadcast('calendar.google.changed', {action:'discovery',connectionId:connection.id});
+      return {added:result.created,missing:result.missing};
+    });
+  },
+
   'calendar.google.syncAll': async () => {
+    const generation = googleCalendarGeneration;
+    assertGoogleCalendarRuntime(generation);
     const rows = db.listCalendarConnections({ enabledOnly: true })
       .filter(connection => connection.provider === 'google');
     const results = [];
     for (const connection of rows) {
+      assertGoogleCalendarRuntime(generation);
       try {
         results.push({
           id: connection.id,
@@ -4061,6 +4345,8 @@ const methods = {
   'calendar.connections.remove': async ({ id } = {}) => {
     const connection = db.getCalendarConnection(id);
     if (!connection) return { removed: false, credentialRemoved: true };
+    if (isCalDav(connection)) return caldavRuntime.remove(id);
+    assertGoogleCalendarIdle(connection.id);
     clearGoogleCalendarTokenCache(connection.id);
     const result = db.removeCalendarConnection(connection.id);
     let credentialRemoved = true;

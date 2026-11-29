@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { readBoundedJson } = require('./http_bounded_json');
 
 const GOOGLE = Object.freeze({
   id: 'google',
@@ -123,9 +124,9 @@ function buildAuthorizationRequest({
   };
 }
 
-function cleanOAuthError(value, fallback = 'Erreur OAuth2 calendrier') {
-  const text = String(value || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 800);
-  return text || fallback;
+const SAFE_OAUTH_ERRORS = new Set(['invalid_request', 'invalid_client', 'invalid_grant', 'unauthorized_client', 'unsupported_grant_type', 'invalid_scope', 'access_denied', 'server_error', 'temporarily_unavailable']);
+function oauthErrorCode(value) {
+  return SAFE_OAUTH_ERRORS.has(value) ? value : '';
 }
 
 async function tokenRequest(definition, body, fetchImpl, timeoutMs = DEFAULT_TOKEN_TIMEOUT_MS) {
@@ -135,7 +136,7 @@ async function tokenRequest(definition, body, fetchImpl, timeoutMs = DEFAULT_TOK
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), requestTimeout);
 
-  let response;
+  let response, payload;
   try {
     response = await fetchFn(definition.tokenEndpoint, {
       method: 'POST',
@@ -147,25 +148,22 @@ async function tokenRequest(definition, body, fetchImpl, timeoutMs = DEFAULT_TOK
       redirect: 'error',
       signal: controller.signal,
     });
+    payload = await readBoundedJson(response, 256 * 1024);
   } catch (error) {
-    if (error?.name === 'AbortError') {
+    if (controller.signal.aborted || error?.name === 'AbortError') {
       throw new Error('OAuth2 calendrier : délai d’attente dépassé lors de l’échange avec Google');
     }
-    throw new Error(cleanOAuthError(error?.message || error, 'OAuth2 calendrier : erreur réseau'));
+    if (error?.message === 'RESPONSE_TOO_LARGE') throw new Error('OAuth2 calendrier : réponse trop volumineuse');
+    if (response && !response.ok) throw new Error(`OAuth2 calendrier : HTTP ${response.status}`);
+    if (response) throw new Error('OAuth2 calendrier : réponse JSON invalide');
+    throw new Error('OAuth2 calendrier : erreur réseau');
   } finally {
     clearTimeout(timer);
   }
 
-  let payload = {};
-  try { payload = await response.json(); }
-  catch {
-    if (!response.ok) throw new Error(`OAuth2 calendrier : HTTP ${response.status}`);
-  }
-
   if (!response.ok || payload?.error) {
-    throw new Error(cleanOAuthError(
-      payload?.error_description || payload?.error || `HTTP ${response.status}`,
-    ));
+    const code = oauthErrorCode(payload?.error);
+    throw new Error(`OAuth2 calendrier : ${code || `HTTP ${response.status}`}`);
   }
 
   const accessToken = String(payload?.access_token || '');
@@ -239,6 +237,7 @@ async function refreshAccessToken({
 module.exports = {
   PROVIDERS,
   DEFAULT_TOKEN_TIMEOUT_MS,
+  oauthErrorCode,
   providerFor,
   generatePkce,
   generateState,
