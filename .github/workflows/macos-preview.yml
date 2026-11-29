@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - dev-0.6.3
+      - dev-0.7.0
   workflow_dispatch:
 
 permissions:
