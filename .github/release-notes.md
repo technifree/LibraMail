@@ -1,45 +1,33 @@
-# LibraMail 0.7.0 — 2026-11-29
+# LibraMail 0.7.1 — 2026-11-30
 
 ## Français
 
-### Configuration des comptes
+### Sécurité et restauration
 
-- Nouvel assistant de configuration avec détection du fournisseur, paramètres avancés et aide Gmail pour les mots de passe d’application.
-- Tests de connexion IMAP et SMTP avec diagnostics plus explicites, notamment pour l’authentification, TLS et le réseau.
-- Prise en compte des dossiers spéciaux Gmail et prévention des copies supplémentaires dans Envoyés.
-- Identification explicite des comptes Outlook, Hotmail, Live et Microsoft 365 : ces comptes de messagerie ne sont pas pris en charge dans cette version malgré le socle OAuth2 préparatoire.
+- Cloisonnement du trousseau système par profil de données, avec migration vérifiée des clés existantes et conservation des anciens secrets ; aucune régénération automatique d'une clé lorsque des données chiffrées existent.
+- Prévalidation des archives et des messages chiffrés avant restauration, puis remplacement transactionnel des données, conservation des secrets compatibles, retour arrière en cas d'échec et reprise des transactions interrompues.
+- Redémarrage complet obligatoire après restauration ; les mots de passe des comptes ne sont pas inclus dans les archives ZIP et une nouvelle authentification peut être nécessaire.
 
-### Planning et calendriers
+### Messagerie
 
-- Connexion authentifiée Apple iCloud / CalDAV, découverte des calendriers et synchronisation selon les droits de lecture et d’écriture.
-- Création, modification et suppression des événements distants compatibles avec protection contre les conflits ; prise en charge des récurrences et exceptions courantes en lecture. Certains événements complexes restent non modifiables.
-- Gestion individuelle des agendas CalDAV : activation, couleur locale, actualisation, redécouverte et modification des identifiants.
-- Import du fichier JSON OAuth2 de type Application de bureau pour Google Calendar, en complément de la saisie manuelle. Aucun client Google universel n’est fourni.
-- Gestion améliorée des agendas Google, des conflits de synchronisation et des événements historiques.
-- Distinction claire entre les abonnements ICS en lecture seule et les connexions authentifiées autorisant l’écriture. Les événements du Planning local ne sont pas publiés automatiquement.
-- Présentation simplifiée du résumé du jour.
+- Respect des expéditeurs autorisés et limitation des faux positifs : le filtre bayésien attend au moins 20 exemples de chaque catégorie avant de classifier automatiquement.
+- Correction de l'action « Pas indésirable », notamment pour les messages classés localement et les dossiers indésirables IMAP ; autorisation de l'adresse exacte sans effacer l'apprentissage existant.
 
-### Courrier
+### Interface et calendriers
 
-- Filtrage rapide par adresse réelle d’expéditeur, depuis la liste ou le lecteur, pour un compte ou tous les comptes.
-- Sélection globale et suppression protégée des messages filtrés, avec déplacement vers la corbeille et gestion des erreurs partielles.
-- Restauration de la vue précédente après retrait du filtre.
-- Consolidation du traitement des pièces jointes et de l’envoi SMTP.
+- Amélioration du premier plan des sélecteurs natifs sous Linux et Windows.
+- Respect du caractère non modifiable des abonnements ICS et confirmation des suppressions distantes avant annonce de succès.
 
-### Sécurité et maintenance
+### Mise à niveau et limites
 
-- Renforcement de l’isolation des opérations en cours, du verrouillage et de la cohérence des mutations IMAP.
-- Durcissement des échanges HTTP/OAuth, des diagnostics et des contrôles de restauration d’archives.
-- Mise à jour d’imapflow, mailparser et Nodemailer, avec adaptation du transport SMTP à Nodemailer 10.
-- 112 tests automatisés réussis et aucun avis de vulnérabilité détecté lors du dernier audit npm des dépendances de production. Ce résultat ne constitue pas un audit de sécurité exhaustif.
+- Avant mise à jour, fermer toutes les instances de LibraMail et conserver une sauvegarde chiffrée vérifiée ainsi que le profil précédent. Ne pas relancer une ancienne version sur un profil migré sans procédure de retour arrière adaptée.
+- Un profil dont les secrets historiques sont déjà incompatibles ou inaccessibles peut nécessiter une récupération préalable ; la restauration directe depuis un coffre non migré n'est pas prise en charge. Ne pas supprimer le trousseau ni les données existantes pour contourner ce blocage.
+- Les comptes Outlook/Hotmail/Live/Microsoft 365 restent non pris en charge pour le courrier. macOS reste expérimental.
 
-### Documentation et plateformes
+### Vérification
 
-- Guide utilisateur français entièrement révisé depuis la 0.2.18 : 42 pages et 21 illustrations. [Guide PDF](https://github.com/technifree/LibraMail/blob/v0.7.0/docs/DEX_LibraMail_0.7.0.pdf).
-- Paquets Linux x86_64 (portable ZIP, TAR.GZ et DEB amd64) et Windows x86_64.
-- Paquets macOS Intel et Apple Silicon expérimentaux, non signés Developer ID et non notarisés. Compilation et tests natifs du moteur réussis ; essais graphiques et Gatekeeper non qualifiés.
-- Intégrité SHA-256 vérifiée sur les six paquets de qualification. Linux portable : 14/14 contrôles fonctionnels réussis ; Windows : fonctionnement constaté lors d’essais partiels.
-- Qualification du lancement DEB et de la migration depuis 0.6.4 incomplète. Sauvegardez vos données et conservez l’ancienne installation avant toute mise à niveau.
+- 120 fichiers de tests automatisés réussis sous LMDE ; qualification applicative sur un profil indépendant (lecture, pièces jointes, chiffrement, restauration, antispam, fenêtres Linux et calendriers ICS).
+- Envoi, réception, action « Pas indésirable » et cycle de vie Google Calendar testés en ligne. Qualification graphique Windows/macOS et migration avec le paquet DEB 0.7.1 encore à confirmer.
 
 ### Téléchargements
 
@@ -52,44 +40,32 @@ Les paquets publics ne contiennent aucun compte, mot de passe ou message.
 
 ## English
 
-### Account setup
+### Security and restore
 
-- New account setup assistant with provider detection, advanced settings and guidance for Gmail app passwords.
-- IMAP and SMTP connection tests with clearer authentication, TLS and network diagnostics.
-- Improved Gmail special-folder handling and prevention of redundant Sent copies.
-- Explicit detection of Outlook, Hotmail, Live and Microsoft 365 accounts: Microsoft email is not supported in this release despite the preparatory OAuth2 foundations.
+- Isolate system keyring entries by data profile, verify existing keys before migration and preserve legacy secrets; never automatically regenerate a key when encrypted data already exists.
+- Validate backup archives and encrypted messages before restoring; replace data transactionally, retain compatible secrets, roll back on failure and recover interrupted transactions.
+- A full restart is required after restoring. ZIP backups do not contain account passwords, so signing in again may be necessary.
 
-### Planner and calendars
+### Email
 
-- Authenticated Apple iCloud / CalDAV connections, calendar discovery and synchronization according to read/write permissions.
-- Creation, editing and deletion of compatible remote events with conflict protection; reading common recurrence rules and exceptions. Some complex events remain non-editable.
-- Per-calendar CalDAV management: enablement, local colors, refresh, rediscovery and credential updates.
-- Import of Google Calendar Desktop app OAuth2 JSON credentials, alongside manual setup. No universal Google OAuth client is provided.
-- Improved Google calendar management, conflict handling and historical events.
-- Clear distinction between read-only ICS subscriptions and authenticated connections that permit writing. Local planner events are not automatically published.
-- Simplified startup summary.
+- Respect trusted senders and reduce false positives: Bayesian classification requires at least 20 examples in each class before automatically classifying messages.
+- Fix the Not Junk action for locally classified messages and IMAP junk folders; allow the exact sender address without clearing existing training data.
 
-### Mail
+### Interface and calendars
 
-- Quick filtering by actual sender address from the message list or reader, for one account or all accounts.
-- Global selection and protected bulk moves to Trash within the sender filter, with partial-failure handling.
-- Previous view restored when the sender filter is cleared.
-- Improved attachment and SMTP processing.
+- Improve foreground handling for native file dialogs on Linux and Windows.
+- Enforce read-only ICS subscriptions and confirm remote deletion before reporting success.
 
-### Security and maintenance
+### Upgrade and limitations
 
-- Stronger isolation of ongoing operations, locking and IMAP mutation consistency.
-- Hardened HTTP/OAuth requests, diagnostics and archive restoration checks.
-- Updated imapflow, mailparser and Nodemailer, with SMTP adapted to Nodemailer 10.
-- 112 automated tests passed and no vulnerability advisories detected in the latest production-dependency npm audit. This is not a comprehensive security audit.
+- Before upgrading, close all LibraMail instances and retain a verified encrypted backup and the previous profile. Do not start an older version on a migrated profile without an appropriate rollback procedure.
+- Profiles with incompatible or inaccessible legacy secrets may require prior recovery; direct restore from an unmigrated keyring is not supported. Do not delete the keyring or existing data to bypass this safeguard.
+- Outlook/Hotmail/Live/Microsoft 365 mail remains unsupported. macOS remains experimental.
 
-### Documentation and platforms
+### Verification
 
-- Fully revised French user guide since 0.2.18: 42 pages and 21 illustrations. [PDF guide (French)](https://github.com/technifree/LibraMail/blob/v0.7.0/docs/DEX_LibraMail_0.7.0.pdf).
-- Linux x86_64 packages (portable ZIP, TAR.GZ and amd64 DEB) and Windows x86_64.
-- Experimental macOS Intel and Apple Silicon packages, without Developer ID signing or notarization. Native builds and engine smoke tests passed; graphical and Gatekeeper tests remain outstanding.
-- SHA-256 checks passed for all six qualification packages. Linux portable: 14/14 functional checks passed; partial Windows testing showed successful operation.
-- DEB startup and migration from 0.6.4 are not fully qualified. Back up your data and retain your previous installation before upgrading.
+- 120 automated test files passed on LMDE; application checks on an independent profile covered reading, attachments, encryption, restore, spam filtering, Linux dialogs and ICS calendars.
+- Online sending, receiving, Not Junk and the Google Calendar event lifecycle were tested. Windows/macOS GUI qualification and migration using the 0.7.1 DEB package remain to be confirmed.
 
 ### Downloads
 

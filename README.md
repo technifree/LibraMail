@@ -1,6 +1,6 @@
 # LibraMail
 
-[![Version](https://img.shields.io/badge/version-0.7.0-4f8bd8)](https://github.com/technifree/LibraMail/releases)
+[![Version](https://img.shields.io/badge/version-0.7.1-4f8bd8)](https://github.com/technifree/LibraMail/releases)
 [![Verification](https://github.com/technifree/LibraMail/actions/workflows/verify.yml/badge.svg)](https://github.com/technifree/LibraMail/actions/workflows/verify.yml)
 [![Builds](https://github.com/technifree/LibraMail/actions/workflows/build.yml/badge.svg)](https://github.com/technifree/LibraMail/actions/workflows/build.yml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -14,14 +14,14 @@ accounts without requiring Node.js to be installed on the target computer.
 ![LibraMail main window](docs/screenshots/libramail-main.png)
 
 <!-- LIBRAMAIL:RELEASE-EN:START -->
-## Latest version — 0.7.0 (2026-11-29)
+## Latest version — 0.7.1 (2026-11-30)
 
-- New account setup assistant with provider detection, advanced settings and guidance for Gmail app passwords.
-- Authenticated Apple iCloud / CalDAV connections, calendar discovery and synchronization according to read/write permissions.
-- Quick filtering by actual sender address from the message list or reader, for one account or all accounts.
-- Stronger isolation of ongoing operations, locking and IMAP mutation consistency.
+- Isolate system keyring entries by data profile, verify existing keys before migration and preserve legacy secrets; never automatically regenerate a key when encrypted data already exists.
+- Respect trusted senders and reduce false positives: Bayesian classification requires at least 20 examples in each class before automatically classifying messages.
+- Improve foreground handling for native file dialogs on Linux and Windows.
+- Before upgrading, close all LibraMail instances and retain a verified encrypted backup and the previous profile. Do not start an older version on a migrated profile without an appropriate rollback procedure.
 
-[Full release notes](https://github.com/technifree/LibraMail/releases/tag/v0.7.0) · [CHANGELOG](CHANGELOG.md)
+[Full release notes](https://github.com/technifree/LibraMail/releases/tag/v0.7.1) · [CHANGELOG](CHANGELOG.md)
 <!-- LIBRAMAIL:RELEASE-EN:END -->
 
 ## Highlights
@@ -38,7 +38,7 @@ accounts without requiring Node.js to be installed on the target computer.
 - Encrypted local message store, credential vault, optional master password, remote-content blocking, link confirmation and backup/restore.
 - Provider logos or custom account icons; light/dark themes, French/English UI and embedded Node.js runtime. No LibraMail subscription or cloud account.
 
-**Compatibility:** Gmail requires an app password where permitted. Google Calendar OAuth2 is separate from Gmail; a user-provided desktop OAuth client is required for Calendar. Outlook, Hotmail, Live and Microsoft 365 email are not supported in 0.7.0. macOS remains experimental.
+**Compatibility:** Gmail requires an app password where permitted. Google Calendar OAuth2 is separate from Gmail; a user-provided desktop OAuth client is required for Calendar. Outlook, Hotmail, Live and Microsoft 365 email are not supported in 0.7.1. macOS remains experimental.
 
 **Documentation:** [French user guide (PDF)](docs/DEX_LibraMail_0.7.0.pdf) · 42 pages, 21 illustrations.
 
@@ -66,7 +66,7 @@ GTK/WebKitGTK is required. If executable permissions were lost, verify the archi
 ### Linux DEB (amd64)
 
 ```bash
-sudo apt install ./libramail_0.7.0_amd64.deb
+sudo apt install ./libramail_0.7.1_amd64.deb
 ```
 
 Start from the applications menu or run `libramail` without sudo. APT handles system dependencies.
@@ -140,14 +140,14 @@ sans exiger l'installation de Node.js sur l'ordinateur cible.
 ![Fenêtre principale de LibraMail](docs/screenshots/libramail-main.png)
 
 <!-- LIBRAMAIL:RELEASE-FR:START -->
-## Dernière version — 0.7.0 (2026-11-29)
+## Dernière version — 0.7.1 (2026-11-30)
 
-- Nouvel assistant de configuration avec détection du fournisseur, paramètres avancés et aide Gmail pour les mots de passe d’application.
-- Connexion authentifiée Apple iCloud / CalDAV, découverte des calendriers et synchronisation selon les droits de lecture et d’écriture.
-- Filtrage rapide par adresse réelle d’expéditeur, depuis la liste ou le lecteur, pour un compte ou tous les comptes.
-- Renforcement de l’isolation des opérations en cours, du verrouillage et de la cohérence des mutations IMAP.
+- Cloisonnement du trousseau système par profil de données, avec migration vérifiée des clés existantes et conservation des anciens secrets ; aucune régénération automatique d'une clé lorsque des données chiffrées existent.
+- Respect des expéditeurs autorisés et limitation des faux positifs : le filtre bayésien attend au moins 20 exemples de chaque catégorie avant de classifier automatiquement.
+- Amélioration du premier plan des sélecteurs natifs sous Linux et Windows.
+- Avant mise à jour, fermer toutes les instances de LibraMail et conserver une sauvegarde chiffrée vérifiée ainsi que le profil précédent. Ne pas relancer une ancienne version sur un profil migré sans procédure de retour arrière adaptée.
 
-[Notes de version complètes](https://github.com/technifree/LibraMail/releases/tag/v0.7.0) · [CHANGELOG](CHANGELOG.md)
+[Notes de version complètes](https://github.com/technifree/LibraMail/releases/tag/v0.7.1) · [CHANGELOG](CHANGELOG.md)
 <!-- LIBRAMAIL:RELEASE-FR:END -->
 
 ## Fonctions principales
@@ -164,7 +164,7 @@ sans exiger l'installation de Node.js sur l'ordinateur cible.
 - Magasin local de messages chiffrés, coffre d’identifiants, mot de passe principal facultatif, blocage des contenus distants, confirmation des liens et sauvegarde/restauration.
 - Logos fournisseurs ou icônes de compte personnalisées, thèmes clair/sombre, interface FR/EN et Node.js embarqué. Aucun abonnement ni compte cloud LibraMail.
 
-**Compatibilité :** Gmail utilise un mot de passe d’application si Google l’autorise. L’autorisation OAuth2 de Google Calendar est distincte du courrier Gmail ; un client OAuth de bureau fourni par l’utilisateur est nécessaire pour Calendar. Outlook, Hotmail, Live et Microsoft 365 ne sont pas pris en charge pour le courrier en 0.7.0. macOS reste expérimental.
+**Compatibilité :** Gmail utilise un mot de passe d’application si Google l’autorise. L’autorisation OAuth2 de Google Calendar est distincte du courrier Gmail ; un client OAuth de bureau fourni par l’utilisateur est nécessaire pour Calendar. Outlook, Hotmail, Live et Microsoft 365 ne sont pas pris en charge pour le courrier en 0.7.1. macOS reste expérimental.
 
 **Documentation :** [Guide utilisateur officiel en français (PDF)](docs/DEX_LibraMail_0.7.0.pdf) · 42 pages, 21 illustrations.
 
@@ -192,7 +192,7 @@ GTK/WebKitGTK est requis. Si les permissions d’exécution ont été perdues, v
 ### Linux DEB (amd64)
 
 ```bash
-sudo apt install ./libramail_0.7.0_amd64.deb
+sudo apt install ./libramail_0.7.1_amd64.deb
 ```
 
 Démarrez depuis le menu des applications ou avec `libramail`, sans sudo. APT gère les dépendances système.
@@ -245,4 +245,4 @@ Le mode d'emploi détaillé se trouve dans
 
 LibraMail est distribué sous [licence MIT](LICENSE).
 
-_Last documentation update / Dernière mise à jour : 2026-11-29._
+_Last documentation update / Dernière mise à jour : 2026-11-30._

@@ -45,7 +45,7 @@ const { createProfileRuntime } = require('./lib/profile_runtime');
 const { prepareRestore } = require('./lib/restore_preflight');
 
 const PORT = 47800;
-const APP_VERSION = '0.7.0';
+const APP_VERSION = '0.7.1';
 const ROOT = path.resolve(__dirname, '..');
 
 // LibraMail 0.4.8 — séparation programme / données utilisateur.
@@ -3322,7 +3322,7 @@ const methods = {
     // support Microsoft OAuth2 est hors périmètre 0.7.0, refuser ce compte
     // au lieu de conserver une configuration vouée à échouer lors de la relève.
     if (providerKeyForAccount(input) === 'outlook') {
-      throw new Error('Les comptes Outlook/Hotmail/Microsoft 365 nécessitent OAuth2 et ne sont pas pris en charge par LibraMail 0.7.0.');
+      throw new Error('Les comptes Outlook/Hotmail/Microsoft 365 nécessitent OAuth2 et ne sont pas pris en charge par LibraMail 0.7.1.');
     }
     const receiveProtocol = String(input.receiveProtocol || 'imap').toLowerCase() === 'pop3' ? 'pop3' : 'imap';
     const incomingInput = receiveProtocol === 'pop3' ? input.pop3 : input.imap;
