@@ -272,4 +272,4 @@ function buildMigrationPlan(stateRoot, ring, { Database = null } = {}) {
   const { calendars, ...summary } = stats;
   return { plan, summary: { ...summary, accounts: accounts.length, calendars: calendars.length } };
 }
-module.exports = { buildMigrationPlan };
+module.exports = { buildMigrationPlan, inspectProfile, readAccounts };

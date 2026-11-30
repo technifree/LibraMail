@@ -77,16 +77,22 @@ function validateMetadata(candidate) {
   };
 }
 
+// Read archived metadata without changing the current security state.
+function inspectMetadata(baseDataDir) {
+  const file = path.join(path.resolve(baseDataDir), 'security.json');
+  let stat;
+  try { stat = fs.lstatSync(file); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  if (!stat.isFile()) throw new Error('Configuration du mot de passe principal invalide');
+  let parsed;
+  try { parsed = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch { throw new Error('Configuration du mot de passe principal illisible'); }
+  return validateMetadata(parsed);
+}
+
 function loadMetadata() {
   if (!securityFile) throw new Error('Stockage du mot de passe principal non initialisé');
-  if (!fs.existsSync(securityFile)) return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(fs.readFileSync(securityFile, 'utf8'));
-  } catch {
-    throw new Error('Configuration du mot de passe principal illisible');
-  }
-  return validateMetadata(parsed);
+  return inspectMetadata(path.dirname(securityFile));
 }
 
 function writeMetadataAtomic(value) {
@@ -312,6 +318,7 @@ module.exports = {
   VERSION,
   MIN_PASSWORD_LENGTH,
   init,
+  inspectMetadata,
   status,
   isEnabled,
   isLocked,
