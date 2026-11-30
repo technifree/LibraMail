@@ -17,6 +17,31 @@ const CALENDAR_CALDAV_SERVICE_SECRET = 'calendar-caldav-passwords';
 // activée, la valeur qui y est stockée est un blob AES-GCM "vault1:".
 let Entry = null;
 let loadError = null;
+let profileKeyring = null;
+
+// The engine binds its profile before any credential access. Standalone
+// legacy module consumers (including existing unit fixtures) are unchanged.
+function bindProfileKeyring(ring) {
+  if (!ring || typeof ring.readRaw !== 'function' || typeof ring.writeRaw !== 'function'
+      || typeof ring.removeRaw !== 'function' || typeof ring.isReady !== 'function') {
+    throw new Error('Coffre de profil invalide');
+  }
+  if (profileKeyring && profileKeyring !== ring) throw new Error('Coffre de profil déjà lié au moteur');
+  profileKeyring = ring;
+}
+
+function scopedEntry(key) {
+  if (!profileKeyring) return new (loadEntry())(SERVICE, key);
+  return {
+    getPassword: () => profileKeyring.readRaw(key),
+    setPassword: value => profileKeyring.writeRaw(key, value),
+    deletePassword: () => {
+      if (profileKeyring.readRaw(key) === null) return false;
+      profileKeyring.removeRaw(key);
+      return true;
+    },
+  };
+}
 
 function loadEntry() {
   if (Entry) return Entry;
@@ -32,13 +57,11 @@ function loadEntry() {
 }
 
 function entryFor(accountId, kind) {
-  const EntryClass = loadEntry();
-  return new EntryClass(SERVICE, `account:${String(accountId)}:${kind}`);
+  return scopedEntry(`account:${String(accountId)}:${kind}`);
 }
 
 function entryForServiceSecret(name) {
-  const EntryClass = loadEntry();
-  return new EntryClass(SERVICE, `service:${String(name)}`);
+  return scopedEntry(`service:${String(name)}`);
 }
 
 function accountSecretContext(accountId, kind) {
@@ -476,6 +499,7 @@ function serialize(account) {
 }
 
 module.exports = {
+  bindProfileKeyring,
   read, write, storePair, storeIncoming, removePair, hydrate, migrateLegacy, serialize,
   readOAuthRefreshToken, writeOAuthRefreshToken, removeOAuthRefreshToken, OAUTH_REFRESH_KIND,
   readServiceSecret, writeServiceSecret, removeServiceSecret,

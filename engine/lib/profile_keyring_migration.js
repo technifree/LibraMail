@@ -241,9 +241,33 @@ function buildMigrationPlan(stateRoot, ring, { Database = null } = {}) {
       const context = credentials.serviceSecretContext(name);
       const plain = credentials.decodeForStorage(source, context);
       const filtered = filterCalendar(name, plain, ids);
-      value = filtered === null ? null : filtered === plain ? source : credentials.encodeForStorage(filtered, context);
+      if (filtered === null) value = null;
+      else if (filtered === plain) value = source;
+      else {
+        // AES-GCM uses a random nonce. A crash may leave an already copied
+        // filtered bundle; reuse only a byte-for-byte identical plaintext
+        // authenticated by this profile's vault, never overwrite a conflict.
+        const pending = ring.inspectPending(key);
+        if (pending !== null) {
+          if (credentials.isProtectedValue(pending) !== master.isEnabled()
+              || credentials.decodeForStorage(pending, context) !== filtered) {
+            fail('Conflit de reprise du coffre de calendrier');
+          }
+          value = pending;
+        } else value = credentials.encodeForStorage(filtered, context);
+      }
     }
     plan.push({ key, source, value });
+  }
+  // Detect stale target entries not covered by this plan, e.g. a deleted
+  // marker or a previous attempt with different account/calendar ownership.
+  const planned = new Set(plan.map(item => item.key));
+  const candidates = [MASTER, REFRESH, CLIENT, CALDAV].map(serviceKey);
+  for (const account of accounts) {
+    for (const kind of ['imap', 'pop3', 'smtp', credentials.OAUTH_REFRESH_KIND]) candidates.push(accountKey(account.id, kind));
+  }
+  for (const key of candidates) {
+    if (!planned.has(key) && ring.inspectPending(key) !== null) fail('Secret de profil sans preuve de migration : intervention nécessaire');
   }
   const { calendars, ...summary } = stats;
   return { plan, summary: { ...summary, accounts: accounts.length, calendars: calendars.length } };

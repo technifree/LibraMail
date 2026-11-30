@@ -52,7 +52,15 @@ const backend = fs.readFileSync(path.join(root, 'engine/backend.js'), 'utf8');
 assert(backend.includes("const appPaths = require('./lib/app_paths');"));
 assert(backend.includes('stateRoot: STATE_ROOT'));
 assert(backend.includes('fs.mkdirSync(STATE_ROOT, { recursive: true });'));
-assert(backend.includes('appPaths.isInsideStateRoot(rollbackRoot, STATE_ROOT)'));
+// A9b2b: the old automatic rollback is intentionally disabled while the
+// transactional restore is being rebuilt (A9c). Keep the path containment
+// tests above and assert that neither entry point can run the old rollback.
+const recovery = backend.slice(backend.indexOf('function recoverInterruptedRestore()'), backend.indexOf('function loadJson('));
+assert(recovery.includes('profileRuntime.assertNoInterruptedRestore();'));
+assert(!recovery.includes('fs.rmSync('));
+assert(!recovery.includes('fs.renameSync('));
+assert(!recovery.includes('restoreStashedMasterKey('));
+assert(backend.includes("'backup.import': async () => { throw new Error("));
 assert(backend.includes("fs.mkdtempSync(path.join(STATE_ROOT, '.libramail-restore-'))"));
 assert(backend.includes('path.join(STATE_ROOT, `.libramail-rollback-'));
 assert(!backend.includes("const DATA = path.join(ROOT, 'data');"));

@@ -1,7 +1,7 @@
 'use strict';
 
 // A9b1: explicit profile scope and non-destructive migration primitives.
-// This module is deliberately not called at engine startup yet. The caller
+// The runtime binds this module before credential access. The caller
 // must establish ownership/compatibility of legacy secrets before migration.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -98,6 +98,10 @@ function createProfileKeyring(stateRoot, { Entry = null } = {}) {
 
   // Only for the future startup migrator: snapshots are ephemeral, never
   // logged or persisted to disk. A migrated profile cannot consult legacy.
+  function inspectPending(key) {
+    if (readMarker(scope)) throw new Error('Migration du coffre déjà effectuée');
+    return read(scope.service, validateKey(key));
+  }
   function inspectLegacy(keys) {
     if (readMarker(scope)) throw new Error('Migration du coffre déjà effectuée');
     return [...new Set(keys.map(validateKey))].map(key => ({ key, value: read(LEGACY_SERVICE, key) }));
@@ -168,6 +172,6 @@ function createProfileKeyring(stateRoot, { Entry = null } = {}) {
     }
     return { migrated: true, copied: items.filter(item => item.value !== null).length };
   }
-  return Object.freeze({ scope, isReady: () => readMarker(scope), inspectLegacy, migrate, readRaw, writeRaw, removeRaw });
+  return Object.freeze({ scope, isReady: () => readMarker(scope), inspectLegacy, inspectPending, migrate, readRaw, writeRaw, removeRaw });
 }
 module.exports = { profileScope, createProfileKeyring, accountKey, serviceKey, LEGACY_SERVICE };

@@ -41,6 +41,7 @@ const appPaths = require('./lib/app_paths');
 const rpcSecurity = require('./lib/rpc_security');
 const atomicFile = require('./lib/atomic_file');
 const composeAttachments = require('./lib/compose_attachments');
+const { createProfileRuntime } = require('./lib/profile_runtime');
 
 const PORT = 47800;
 const APP_VERSION = '0.7.0';
@@ -91,6 +92,8 @@ function isRuntimeDataFile(name) {
 }
 
 fs.mkdirSync(STATE_ROOT, { recursive: true });
+const profileRuntime = createProfileRuntime(STATE_ROOT);
+profileRuntime.assertNoInterruptedRestore();
 fs.mkdirSync(DATA, { recursive: true });
 fs.mkdirSync(CALENDAR_ATTACHMENTS_DIR, { recursive: true });
 
@@ -100,38 +103,9 @@ fs.mkdirSync(CALENDAR_ATTACHMENTS_DIR, { recursive: true });
 masterPassword.init(DATA);
 
 function recoverInterruptedRestore() {
-  if (!fs.existsSync(RESTORE_STATE_FILE)) return;
-  let state = null;
-  try { state = JSON.parse(fs.readFileSync(RESTORE_STATE_FILE, 'utf8')); } catch {}
-  const rollbackRoot = state?.rollbackRoot ? path.resolve(state.rollbackRoot) : '';
-  const stagingRoot = state?.stagingRoot ? path.resolve(state.stagingRoot) : '';
-  const safeRollback = rollbackRoot && appPaths.isInsideStateRoot(rollbackRoot, STATE_ROOT);
-  const safeStaging = stagingRoot && appPaths.isInsideStateRoot(stagingRoot, STATE_ROOT);
-
-  if (safeRollback && fs.existsSync(rollbackRoot)) {
-    try {
-      for (const name of fs.readdirSync(DATA)) {
-        if (isRuntimeDataFile(name)) continue;
-        fs.rmSync(path.join(DATA, name), { recursive: true, force: true });
-      }
-      for (const name of fs.readdirSync(rollbackRoot)) {
-        if (isRuntimeDataFile(name)) continue;
-        fs.renameSync(path.join(rollbackRoot, name), path.join(DATA, name));
-      }
-      if (state?.keyRollbackSecret) {
-        mailStore.restoreStashedMasterKey(state.keyRollbackSecret);
-        mailStore.removeStashedMasterKey(state.keyRollbackSecret);
-      }
-      console.warn('[LibraMail] Une restauration interrompue a été annulée automatiquement.');
-    } catch (error) {
-      console.error('[LibraMail] Impossible d’annuler la restauration interrompue :', error.message);
-      throw error;
-    }
-  }
-
-  if (safeRollback) fs.rmSync(rollbackRoot, { recursive: true, force: true });
-  if (safeStaging) fs.rmSync(stagingRoot, { recursive: true, force: true });
-  fs.rmSync(RESTORE_STATE_FILE, { force: true });
+  // A9b2b: do not run the old destructive rollback against the shared
+  // or newly isolated keyring. A9c will implement transactional recovery.
+  profileRuntime.assertNoInterruptedRestore();
 }
 
 function loadJson(file, fallback) {
@@ -372,6 +346,7 @@ function initializeRuntimeState() {
   if (masterPassword.isLocked()) throw new Error('LibraMail est verrouillé');
 
   recoverInterruptedRestore();
+  profileRuntime.ensureReady();
   db.init(DATA);
   if (!GOOGLE_CALENDAR_MOCK_ENABLED) {
     const purgedMock = calendarGoogleMock.purgePersistedMockConnections(db);
@@ -3172,6 +3147,7 @@ const methods = {
       // Une coupure brutale pendant l'activation peut laisser un mélange de
       // secrets anciens et protégés. Après authentification, on termine
       // silencieusement cette migration avant de charger le moindre compte.
+      profileRuntime.ensureReady();
       credentialStore.ensureProtectedSecrets(
         securityAccountIds({ fromDisk: true }),
         SECURITY_SERVICE_SECRETS,
@@ -3344,8 +3320,9 @@ const methods = {
     };
   }),
 
-  'backup.import': async ({ sourcePath, password = '' }) => withMaintenance('import', async () =>
-    importCompleteBackup(sourcePath, password)),
+  // Temporary guard for this development lot; A9c must re-enable only
+  // after transactional restore and security-state reload are implemented.
+  'backup.import': async () => { throw new Error('Restauration temporairement désactivée (migration du coffre en cours de qualification)'); },
 
   // ---------- Import local de messages EML ----------
   'eml.selectImportPaths': async () => ({

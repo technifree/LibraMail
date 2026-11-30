@@ -78,7 +78,7 @@ function sources() {
 function rejected(p, regex) { const n=writes; assert.throws(()=>build(p),regex); assert.equal(writes,n); assert.equal(p.ring.isReady(),false); }
 try {
   sources();
-  const fresh=profile('fresh'); reads=[]; assert.deepEqual(build(fresh).plan,[]); assert.deepEqual(reads,[]);
+  const fresh=profile('fresh'); reads=[]; assert.deepEqual(build(fresh).plan,[]); assert(reads.every(name => name.startsWith(fresh.ring.scope.service+'|')));
   const p=fixture('existing'); const before=writes; const {plan,summary}=build(p);
   assert.deepEqual(summary,{messages:2,snippets:1,stores:2,unindexed:1,keyRequired:true,accounts:2,calendars:3});
   const item=k=>plan.find(i=>i.key===k);
@@ -105,6 +105,13 @@ try {
   const protectedPlan=build(protectedProfile).plan;
   assert.equal(protectedPlan.find(i=>i.key===mk).value,values.get(legacy(mk)));
   assert.deepEqual(JSON.parse(master.unprotectSecret(protectedPlan.find(i=>i.key===google).value,credentials.serviceSecretContext(google.slice(8)))),{'google:owned':'token'});
+  const pendingName=protectedProfile.ring.scope.service+'|'+google;
+  const pendingValue=protectedPlan.find(i=>i.key===google).value;
+  values.set(pendingName,pendingValue);
+  assert.equal(build(protectedProfile).plan.find(i=>i.key===google).value,pendingValue);
+  values.set(pendingName,master.protectSecret('{"google:owned":"different"}',credentials.serviceSecretContext(google.slice(8))));
+  rejected(protectedProfile,/Conflit de reprise/);
+  values.delete(pendingName);
   const foreign=fixture('foreign-vault'); rejected(foreign,/pas activé/); sources();
   const restore=fixture('restore'); fs.writeFileSync(path.join(restore.dir,'.libramail-restore-state.json'),'{}'); rejected(restore,/Restauration interrompue/);
   assert.equal(writes,0);
