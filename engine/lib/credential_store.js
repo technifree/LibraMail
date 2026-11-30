@@ -72,7 +72,8 @@ function readRawEntry(entry) {
 
 function writeRawEntry(entry, value) {
   if (value == null) {
-    try { entry.deletePassword(); } catch {}
+    if (readRawEntry(entry) != null) entry.deletePassword();
+    if (readRawEntry(entry) != null) throw new Error('Suppression du secret impossible');
     return true;
   }
   const raw = String(value);
@@ -108,16 +109,20 @@ function remove(accountId, kind) {
 
 function storeIncoming(accountId, protocol, incomingPassword, smtpPassword) {
   const kind = String(protocol || 'imap').toLowerCase() === 'pop3' ? 'pop3' : 'imap';
-  const oldIncoming = (() => { try { return read(accountId, kind); } catch { return ''; } })();
-  const oldSmtp = (() => { try { return read(accountId, 'smtp'); } catch { return ''; } })();
+  // Preserve the actual keyring values, including vault1 blobs which cannot
+  // currently be decrypted. Never turn a read failure into a missing secret.
+  const snapshot = secretDescriptors([accountId])
+    .filter(item => item.kind !== OAUTH_REFRESH_KIND)
+    .map(item => ({ ...item, value: readRawEntry(descriptorEntry(item)) }));
   try {
     write(accountId, kind, incomingPassword);
     write(accountId, 'smtp', smtpPassword || incomingPassword);
-    if (kind === 'pop3') remove(accountId, 'imap');
-    else remove(accountId, 'pop3');
+    const otherKind = kind === 'pop3' ? 'imap' : 'pop3';
+    const other = snapshot.find(item => item.kind === otherKind);
+    if (other?.value != null) writeRawEntry(descriptorEntry(other), null);
   } catch (error) {
-    try { oldIncoming ? write(accountId, kind, oldIncoming) : remove(accountId, kind); } catch {}
-    try { oldSmtp ? write(accountId, 'smtp', oldSmtp) : remove(accountId, 'smtp'); } catch {}
+    try { restoreSnapshot(snapshot); }
+    catch { throw new Error('Échec de mise à jour des identifiants ; retour arrière incomplet dans le trousseau'); }
     throw error;
   }
 }
@@ -372,10 +377,14 @@ function snapshotSecrets(accountIds = [], serviceNames = []) {
 }
 
 function restoreSnapshot(snapshot = []) {
+  let failed = false;
   for (const item of Array.isArray(snapshot) ? snapshot : []) {
-    const entry = descriptorEntry(item);
-    writeRawEntry(entry, item.value == null ? null : String(item.value));
+    try {
+      const entry = descriptorEntry(item);
+      writeRawEntry(entry, item.value == null ? null : String(item.value));
+    } catch { failed = true; }
   }
+  if (failed) throw new Error('Retour arrière incomplet dans le trousseau');
   return true;
 }
 
@@ -422,6 +431,11 @@ function protectionSummary(accountIds = [], serviceNames = []) {
 function ensureProtectedSecrets(accountIds = [], serviceNames = []) {
   if (!masterPassword.isEnabled()) return { changed: 0, ...protectionSummary(accountIds, serviceNames) };
   const snapshot = snapshotSecrets(accountIds, serviceNames);
+  // Verify that pre-existing encrypted entries belong to this vault before
+  // transforming any plaintext entries (a prefix alone proves nothing).
+  for (const item of snapshot) {
+    if (item.value && isProtectedValue(item.value)) decodeForStorage(item.value, item.context);
+  }
   const pending = snapshot.filter(item => item.value && !isProtectedValue(item.value));
   if (!pending.length) return { changed: 0, ...protectionSummary(accountIds, serviceNames) };
 

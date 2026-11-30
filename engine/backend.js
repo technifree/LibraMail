@@ -3209,10 +3209,12 @@ const methods = {
   'security.enable': async ({ password = '' } = {}) => {
     if (masterPassword.isEnabled()) throw new Error('Le mot de passe principal est déjà activé');
     assertSecurityMigrationReady();
-    stopGoogleCalendarSensitiveRuntime('Activation du mot de passe principal');
-
     const accountIds = securityAccountIds();
     const snapshot = credentialStore.snapshotSecrets(accountIds, SECURITY_SERVICE_SECRETS);
+    if (snapshot.some(item => credentialStore.isProtectedValue(item.value))) {
+      throw new Error('Des secrets sont déjà protégés par un coffre inaccessible. Récupération nécessaire avant activation du mot de passe principal.');
+    }
+    stopGoogleCalendarSensitiveRuntime('Activation du mot de passe principal');
     stopAccountRuntime();
 
     let enabled = false;
