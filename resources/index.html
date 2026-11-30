@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LibraMail 0.7.0</title>
+  <title>LibraMail 0.7.1</title>
   <link rel="stylesheet" href="vendor/fontawesome/css/all.min.css">
   <link rel="stylesheet" href="themes/dark.css">
   <link rel="stylesheet" href="themes/light.css">
@@ -106,19 +106,34 @@
       <button class="btn primary security-unlock-button" id="btn-security-unlock" type="submit"><i class="fa-solid fa-lock-open"></i><span data-i18n="security.unlock"></span></button>
       <button class="btn security-unlock-quit" id="btn-security-unlock-quit" type="button"><i class="fa-solid fa-power-off"></i><span data-i18n="app.quit"></span></button>
     </form>
+    <details id="locked-restore-panel" class="hidden">
+      <summary data-i18n="backup.import"></summary>
+      <div class="security-unlock-form restore-options">
+        <p data-i18n="backup.lockedRestoreHint"></p>
+        <label class="field"><span data-i18n="backup.recoveryPassword"></span><div class="security-password-input-wrap"><input id="locked-restore-recovery" type="password" autocomplete="off"><button class="security-password-toggle" type="button" data-password-toggle="locked-restore-recovery" data-i18n-title="security.showPassword"><i class="fa-solid fa-eye"></i></button></div></label>
+        <label class="field"><span data-i18n="backup.currentMaster"></span><div class="security-password-input-wrap"><input id="locked-restore-current" type="password" autocomplete="off"><button class="security-password-toggle" type="button" data-password-toggle="locked-restore-current" data-i18n-title="security.showPassword"><i class="fa-solid fa-eye"></i></button></div></label>
+        <label class="field"><span data-i18n="backup.archivedMaster"></span><div class="security-password-input-wrap"><input id="locked-restore-archived" type="password" autocomplete="off"><button class="security-password-toggle" type="button" data-password-toggle="locked-restore-archived" data-i18n-title="security.showPassword"><i class="fa-solid fa-eye"></i></button></div></label>
+        <label><input id="locked-restore-reset" type="checkbox"> <span data-i18n="backup.allowReset"></span></label>
+        <label><input id="locked-restore-confirm" type="checkbox"> <span data-i18n="backup.confirmWithoutSafety"></span></label>
+        <button id="btn-locked-restore-select" class="btn" type="button" data-i18n="backup.importDialog"></button>
+        <div id="locked-restore-file" class="field-hint"></div>
+        <button id="btn-locked-restore" class="btn danger" type="button" disabled data-i18n="backup.importButton"></button>
+        <div id="locked-restore-status" class="field-hint" aria-live="polite"></div>
+      </div>
+    </details>
   </div>
 </div>
 
 <div id="app" data-layout="vertical">
 
   <div id="topbar">
-    <button id="brand" class="brand-button" type="button" title="LibraMail 0.7.0" data-i18n-title="about.open">
+    <button id="brand" class="brand-button" type="button" title="LibraMail 0.7.1" data-i18n-title="about.open">
       <span class="brand-logo-box" aria-hidden="true">
         <img class="brand-logo brand-logo-light" src="assets/logo-light.png" alt="">
         <img class="brand-logo brand-logo-dark" src="assets/logo-dark.png" alt="">
       </span>
       <span class="brand-name">LibraMail</span>
-      <span class="version-badge" id="app-version">v0.7.0</span>
+      <span class="version-badge" id="app-version">v0.7.1</span>
     </button>
     <button id="update-notice" class="update-notice hidden" type="button" aria-label="" title="">
       <i class="fa-solid fa-circle-up" aria-hidden="true"></i>
@@ -1261,6 +1276,13 @@
             </label>
             <div class="field-hint" data-i18n="backup.recoveryPasswordHint"></div>
           </div>
+          <details class="restore-options">
+            <summary data-i18n="backup.restoreOptions"></summary>
+            <label class="field"><span data-i18n="backup.currentMaster"></span><div class="security-password-input-wrap"><input id="restore-current-master" type="password" autocomplete="off"><button class="security-password-toggle" type="button" data-password-toggle="restore-current-master" data-i18n-title="security.showPassword"><i class="fa-solid fa-eye"></i></button></div></label>
+            <label class="field"><span data-i18n="backup.archivedMaster"></span><div class="security-password-input-wrap"><input id="restore-archived-master" type="password" autocomplete="off"><button class="security-password-toggle" type="button" data-password-toggle="restore-archived-master" data-i18n-title="security.showPassword"><i class="fa-solid fa-eye"></i></button></div></label>
+            <label><input id="restore-allow-reset" type="checkbox"> <span data-i18n="backup.allowReset"></span></label>
+            <label><input id="restore-without-safety" type="checkbox"> <span data-i18n="backup.confirmWithoutSafety"></span></label>
+          </details>
           <div class="backup-settings-actions">
             <button class="btn primary" id="btn-export-backup" type="button"><i class="fa-solid fa-file-export"></i><span data-i18n="backup.export"></span></button>
             <button class="btn" id="btn-import-backup" type="button"><i class="fa-solid fa-file-import"></i><span data-i18n="backup.import"></span></button>

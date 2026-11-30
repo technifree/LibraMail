@@ -107,4 +107,4 @@ function removePassword(id) {
   save(bundle);
   return true;
 }
-module.exports = { putPassword, readPassword, removePassword, MAX_BUNDLE_BYTES };
+module.exports = { putPassword, readPassword, removePassword, MAX_BUNDLE_BYTES, binding, parse };

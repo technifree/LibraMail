@@ -166,6 +166,8 @@ function migrateMessageData() {
   ensureColumn('messages', 'storage_kind', "TEXT DEFAULT 'eml'");
   ensureColumn('messages', 'storage_ref', "TEXT DEFAULT ''");
   ensureColumn('messages', 'storage_sha256', "TEXT DEFAULT ''");
+  // NULL = no attributable training, including messages from older versions.
+  ensureColumn('messages', 'spam_training', 'INTEGER');
 
   db.exec(`
     UPDATE messages
@@ -663,7 +665,9 @@ function init(dataDir) {
 }
 
 // ---------- Messages ----------
-const upsertMessage = message => db.prepare(`
+const upsertMessage = message => {
+  const allowedSender = message.folder_role === 'inbox' && (isTrustedEmail(message.from_addr) || spamRuleDecision(message.from_addr)?.action === 'allow');
+  return db.prepare(`
   INSERT INTO messages (account_id, folder, folder_role, uid, message_id, subject,
     from_name, from_addr, to_addr, date, snippet, seen, flagged, answered,
     has_attach, size, eml_path, is_spam, thread_key, in_reply_to, references_json)
@@ -685,12 +689,16 @@ const upsertMessage = message => db.prepare(`
     has_attach=excluded.has_attach,
     size=excluded.size,
     eml_path=CASE WHEN COALESCE(excluded.eml_path,'') <> '' THEN excluded.eml_path ELSE messages.eml_path END,
-    is_spam=CASE WHEN excluded.folder_role='junk' THEN 1 ELSE messages.is_spam END,
+    is_spam=CASE WHEN excluded.folder_role='junk' THEN 1
+      WHEN excluded.folder_role='inbox' AND @allowedSender=1 THEN 0
+      WHEN excluded.folder_role='inbox' AND messages.folder_role='junk' THEN excluded.is_spam
+      ELSE messages.is_spam END,
     thread_key=CASE WHEN excluded.thread_key <> '' THEN excluded.thread_key ELSE messages.thread_key END,
     in_reply_to=COALESCE(excluded.in_reply_to, messages.in_reply_to),
     references_json=CASE WHEN excluded.references_json <> '[]' THEN excluded.references_json ELSE messages.references_json END
   RETURNING id
-`).get(message);
+`).get({ ...message, allowedSender: allowedSender ? 1 : 0 });
+};
 
 function deleteFtsRow(rowId) {
   const exists = db.prepare('SELECT rowid FROM messages_fts WHERE rowid=?').get(rowId);
@@ -2239,12 +2247,33 @@ function spamRuleDecision(email) {
 
 function applySpamRuleToExistingMessages(rule) {
   if (!rule) return 0;
-  const wanted = rule.action === 'block' ? 1 : 0;
-  const field = rule.kind === 'email'
-    ? 'lower(from_addr)=@value'
-    : "lower(substr(from_addr, instr(from_addr, '@') + 1))=@value";
-  return db.prepare(`UPDATE messages SET is_spam=@wanted
-                      WHERE folder_role='inbox' AND ${field}`).run({ wanted, value: String(rule.value || '').toLowerCase() }).changes;
+  const value = String(rule.value || '').toLowerCase();
+  const senders = rule.kind === 'email'
+    ? db.prepare("SELECT DISTINCT from_addr FROM messages WHERE folder_role='inbox' AND lower(trim(from_addr))=?").all(value)
+    : db.prepare("SELECT DISTINCT from_addr FROM messages WHERE folder_role='inbox'").all();
+  const update = db.prepare("UPDATE messages SET is_spam=? WHERE folder_role='inbox' AND from_addr=? AND is_spam<>?");
+  return db.transaction(() => {
+    let changed = 0;
+    for (const {from_addr: sender} of senders) {
+      if ((rule.kind === 'email' ? normalizeContactEmail(sender) : senderDomain(sender)) !== value) continue;
+      const effective = spamRuleDecision(sender);
+      if (isTrustedEmail(sender) || effective?.action === 'allow') changed += update.run(0,sender,0).changes;
+      else if (effective?.action === 'block') changed += update.run(1,sender,1).changes;
+    }
+    return changed;
+  })();
+}
+
+// Repair only provable false positives in the local INBOX index. Never
+// move messages on the server or reset the user's learned classifier.
+function reconcileAllowedInboxSpam() {
+  const senders = db.prepare("SELECT DISTINCT from_addr FROM messages WHERE folder_role='inbox' AND is_spam=1").all();
+  const clear = db.prepare("UPDATE messages SET is_spam=0 WHERE folder_role='inbox' AND is_spam=1 AND from_addr=?");
+  return db.transaction(() => {
+    let changed=0;
+    for (const {from_addr:sender} of senders) if (isTrustedEmail(sender) || spamRuleDecision(sender)?.action==='allow') changed+=clear.run(sender).changes;
+    return changed;
+  })();
 }
 
 function recordSenderSeen({ email, name = '', subject = '', date = Date.now(), isSpam = 0 } = {}) {
@@ -3521,6 +3550,7 @@ module.exports = {
   listCollectedSenders,
   recordSenderSeen,
   applySpamRuleToExistingMessages,
+  reconcileAllowedInboxSpam,
   spamRuleDecision,
   removeSpamRule,
   saveSpamRule,

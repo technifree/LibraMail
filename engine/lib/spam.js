@@ -48,7 +48,10 @@ function classify(text) {
   const stats = Object.fromEntries(
     db.db.prepare('SELECT k, v FROM spam_stats').all().map(r => [r.k, r.v]));
   const nHam = Math.max(1, stats.ham_msgs), nSpam = Math.max(1, stats.spam_msgs);
-  if (stats.ham_msgs + stats.spam_msgs < 10) return 0; // pas assez entraîné
+  // A model trained almost entirely on one class is not reliable. Keep
+  // manual allow/block rules operational, but abstain from Bayesian spam
+  // decisions until both classes have enough examples.
+  if (!(Number(stats.ham_msgs) >= 20 && Number(stats.spam_msgs) >= 20)) return 0;
 
   const tokens = tokenize(text);
   if (!tokens.length) return 0;

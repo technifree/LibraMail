@@ -17,6 +17,31 @@ const CALENDAR_CALDAV_SERVICE_SECRET = 'calendar-caldav-passwords';
 // activée, la valeur qui y est stockée est un blob AES-GCM "vault1:".
 let Entry = null;
 let loadError = null;
+let profileKeyring = null;
+
+// The engine binds its profile before any credential access. Standalone
+// legacy module consumers (including existing unit fixtures) are unchanged.
+function bindProfileKeyring(ring) {
+  if (!ring || typeof ring.readRaw !== 'function' || typeof ring.writeRaw !== 'function'
+      || typeof ring.removeRaw !== 'function' || typeof ring.isReady !== 'function') {
+    throw new Error('Coffre de profil invalide');
+  }
+  if (profileKeyring && profileKeyring !== ring) throw new Error('Coffre de profil déjà lié au moteur');
+  profileKeyring = ring;
+}
+
+function scopedEntry(key) {
+  if (!profileKeyring) return new (loadEntry())(SERVICE, key);
+  return {
+    getPassword: () => profileKeyring.readRaw(key),
+    setPassword: value => profileKeyring.writeRaw(key, value),
+    deletePassword: () => {
+      if (profileKeyring.readRaw(key) === null) return false;
+      profileKeyring.removeRaw(key);
+      return true;
+    },
+  };
+}
 
 function loadEntry() {
   if (Entry) return Entry;
@@ -32,13 +57,11 @@ function loadEntry() {
 }
 
 function entryFor(accountId, kind) {
-  const EntryClass = loadEntry();
-  return new EntryClass(SERVICE, `account:${String(accountId)}:${kind}`);
+  return scopedEntry(`account:${String(accountId)}:${kind}`);
 }
 
 function entryForServiceSecret(name) {
-  const EntryClass = loadEntry();
-  return new EntryClass(SERVICE, `service:${String(name)}`);
+  return scopedEntry(`service:${String(name)}`);
 }
 
 function accountSecretContext(accountId, kind) {
@@ -72,7 +95,8 @@ function readRawEntry(entry) {
 
 function writeRawEntry(entry, value) {
   if (value == null) {
-    try { entry.deletePassword(); } catch {}
+    if (readRawEntry(entry) != null) entry.deletePassword();
+    if (readRawEntry(entry) != null) throw new Error('Suppression du secret impossible');
     return true;
   }
   const raw = String(value);
@@ -108,16 +132,20 @@ function remove(accountId, kind) {
 
 function storeIncoming(accountId, protocol, incomingPassword, smtpPassword) {
   const kind = String(protocol || 'imap').toLowerCase() === 'pop3' ? 'pop3' : 'imap';
-  const oldIncoming = (() => { try { return read(accountId, kind); } catch { return ''; } })();
-  const oldSmtp = (() => { try { return read(accountId, 'smtp'); } catch { return ''; } })();
+  // Preserve the actual keyring values, including vault1 blobs which cannot
+  // currently be decrypted. Never turn a read failure into a missing secret.
+  const snapshot = secretDescriptors([accountId])
+    .filter(item => item.kind !== OAUTH_REFRESH_KIND)
+    .map(item => ({ ...item, value: readRawEntry(descriptorEntry(item)) }));
   try {
     write(accountId, kind, incomingPassword);
     write(accountId, 'smtp', smtpPassword || incomingPassword);
-    if (kind === 'pop3') remove(accountId, 'imap');
-    else remove(accountId, 'pop3');
+    const otherKind = kind === 'pop3' ? 'imap' : 'pop3';
+    const other = snapshot.find(item => item.kind === otherKind);
+    if (other?.value != null) writeRawEntry(descriptorEntry(other), null);
   } catch (error) {
-    try { oldIncoming ? write(accountId, kind, oldIncoming) : remove(accountId, kind); } catch {}
-    try { oldSmtp ? write(accountId, 'smtp', oldSmtp) : remove(accountId, 'smtp'); } catch {}
+    try { restoreSnapshot(snapshot); }
+    catch { throw new Error('Échec de mise à jour des identifiants ; retour arrière incomplet dans le trousseau'); }
     throw error;
   }
 }
@@ -372,10 +400,14 @@ function snapshotSecrets(accountIds = [], serviceNames = []) {
 }
 
 function restoreSnapshot(snapshot = []) {
+  let failed = false;
   for (const item of Array.isArray(snapshot) ? snapshot : []) {
-    const entry = descriptorEntry(item);
-    writeRawEntry(entry, item.value == null ? null : String(item.value));
+    try {
+      const entry = descriptorEntry(item);
+      writeRawEntry(entry, item.value == null ? null : String(item.value));
+    } catch { failed = true; }
   }
+  if (failed) throw new Error('Retour arrière incomplet dans le trousseau');
   return true;
 }
 
@@ -422,6 +454,11 @@ function protectionSummary(accountIds = [], serviceNames = []) {
 function ensureProtectedSecrets(accountIds = [], serviceNames = []) {
   if (!masterPassword.isEnabled()) return { changed: 0, ...protectionSummary(accountIds, serviceNames) };
   const snapshot = snapshotSecrets(accountIds, serviceNames);
+  // Verify that pre-existing encrypted entries belong to this vault before
+  // transforming any plaintext entries (a prefix alone proves nothing).
+  for (const item of snapshot) {
+    if (item.value && isProtectedValue(item.value)) decodeForStorage(item.value, item.context);
+  }
   const pending = snapshot.filter(item => item.value && !isProtectedValue(item.value));
   if (!pending.length) return { changed: 0, ...protectionSummary(accountIds, serviceNames) };
 
@@ -462,6 +499,7 @@ function serialize(account) {
 }
 
 module.exports = {
+  bindProfileKeyring,
   read, write, storePair, storeIncoming, removePair, hydrate, migrateLegacy, serialize,
   readOAuthRefreshToken, writeOAuthRefreshToken, removeOAuthRefreshToken, OAUTH_REFRESH_KIND,
   readServiceSecret, writeServiceSecret, removeServiceSecret,

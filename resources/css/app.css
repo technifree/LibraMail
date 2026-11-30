@@ -5901,3 +5901,11 @@ button.planner-attachment-open:hover strong {
 .planner-caldav-row-meta { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:4px 12px; color:var(--fg-muted); padding-left:22px; overflow-wrap:anywhere; }
 .planner-caldav-row-error { color:var(--danger); }
 #planner-caldav-ics-warning { margin:0 0 12px; padding:0; color:var(--fg-muted); }
+
+/* A9c3b: restore options remain accessible on small locked windows. */
+.security-lock-screen { overflow-y:auto; align-items:safe center; }
+.restore-options { margin-top:10px; }
+.restore-options > summary, #locked-restore-panel > summary { cursor:pointer; }
+.restore-options > label { display:block; margin-top:8px; }
+.restore-options input[type="checkbox"] { width:auto; }
+#locked-restore-file { overflow-wrap:anywhere; }

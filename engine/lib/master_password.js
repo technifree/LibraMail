@@ -77,16 +77,22 @@ function validateMetadata(candidate) {
   };
 }
 
+// Read archived metadata without changing the current security state.
+function inspectMetadata(baseDataDir) {
+  const file = path.join(path.resolve(baseDataDir), 'security.json');
+  let stat;
+  try { stat = fs.lstatSync(file); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  if (!stat.isFile()) throw new Error('Configuration du mot de passe principal invalide');
+  let parsed;
+  try { parsed = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch { throw new Error('Configuration du mot de passe principal illisible'); }
+  return validateMetadata(parsed);
+}
+
 function loadMetadata() {
   if (!securityFile) throw new Error('Stockage du mot de passe principal non initialisé');
-  if (!fs.existsSync(securityFile)) return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(fs.readFileSync(securityFile, 'utf8'));
-  } catch {
-    throw new Error('Configuration du mot de passe principal illisible');
-  }
-  return validateMetadata(parsed);
+  return inspectMetadata(path.dirname(securityFile));
 }
 
 function writeMetadataAtomic(value) {
@@ -263,10 +269,9 @@ function secretAad(context) {
   return Buffer.from(`LibraMail-vault-secret-v1\0${String(context || '')}`, 'utf8');
 }
 
-function protectSecret(value, context) {
+function protectSecretWithKey(value, context, key) {
   const plain = String(value ?? '');
   if (!plain) return '';
-  const key = requireUnlockedKey();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   cipher.setAAD(secretAad(context));
@@ -282,14 +287,13 @@ function protectSecret(value, context) {
   ].join(':');
 }
 
-function unprotectSecret(value, context) {
+function unprotectSecretWithKey(value, context, key) {
   const encoded = String(value || '');
   if (!encoded) return '';
   if (!encoded.startsWith(SECRET_PREFIX)) throw new Error('Secret protégé invalide');
   const parts = encoded.split(':');
   if (parts.length !== 4 || parts[0] !== 'vault1') throw new Error('Secret protégé invalide');
 
-  const key = requireUnlockedKey();
   try {
     const iv = decodeBase64(parts[1], 'IV du secret', 12);
     const authTag = decodeBase64(parts[2], 'Tag du secret', 16);
@@ -307,11 +311,48 @@ function unprotectSecret(value, context) {
   }
 }
 
+function protectSecret(value, context) {
+  if (!String(value ?? '')) return '';
+  return protectSecretWithKey(value, context, requireUnlockedKey());
+}
+
+function unprotectSecret(value, context) {
+  const encoded = String(value || '');
+  if (!encoded) return '';
+  if (!encoded.startsWith(SECRET_PREFIX) || encoded.split(':').length !== 4) throw new Error('Secret protégé invalide');
+  return unprotectSecretWithKey(encoded, context, requireUnlockedKey());
+}
+
+// A restore may need to encode secrets for a different vault without
+// changing the active runtime's cached metadata or unlocked key.
+function openMetadataCodec(candidate, password) {
+  let key = candidate ? unwrapVaultKey(candidate, password) : null;
+  let closed = false;
+  function assertOpen() { if (closed) throw new Error('Contexte de sécurité de restauration fermé'); }
+  return Object.freeze({
+    encode(value, context) {
+      assertOpen();
+      if (typeof value !== 'string' || !value) throw new Error('Secret de restauration vide');
+      return key ? protectSecretWithKey(value, context, key) : value;
+    },
+    decode(value, context) {
+      assertOpen();
+      if (typeof value !== 'string' || !value) throw new Error('Secret de restauration vide');
+      if (key) return unprotectSecretWithKey(value, context, key);
+      if (value.startsWith(SECRET_PREFIX)) throw new Error('Secret protégé sans configuration de sécurité');
+      return value;
+    },
+    close() { if (key) key.fill(0); key = null; closed = true; },
+  });
+}
+
 module.exports = {
   FORMAT,
   VERSION,
   MIN_PASSWORD_LENGTH,
   init,
+  inspectMetadata,
+  openMetadataCodec,
   status,
   isEnabled,
   isLocked,

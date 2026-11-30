@@ -23,7 +23,7 @@ assert(runtimeBlock.includes('mailStore.init(DATA);'));
 assert(runtimeBlock.includes('outbox.init(db.db, DATA);'));
 assert(runtimeBlock.includes('loadRuntimeState();'));
 
-assert(backend.includes("if (!masterPassword.isLocked()) initializeRuntimeState();"));
+assert(backend.includes("if (!masterPassword.isLocked()) {\n  try { initializeRuntimeState(); }"));
 assert(backend.includes('async function ensureStartupStorageMigration()'));
 assert(backend.includes("console.log('[LibraMail] Mot de passe principal requis avant chargement des données.');"));
 
@@ -51,11 +51,11 @@ assert(mailStore.slice(closePos, closePos + 400).includes('clearMasterKeys();'))
 
 const bootPos = app.indexOf('async function boot()');
 assert(bootPos >= 0);
-const boot = app.slice(bootPos, bootPos + 650);
+const boot = app.slice(bootPos, bootPos + 850);
 const securityPos = boot.indexOf("rpc('security.status')");
 const configPos = boot.indexOf("rpc('config.get')");
 assert(securityPos >= 0 && configPos > securityPos);
-assert(boot.includes('if (security?.locked)'));
+assert(boot.includes('if (security?.locked || security?.recoveryOnly)'));
 assert(boot.includes("t('security.lockedTitle')"));
 assert(boot.includes('showSecurityLockScreen();'));
 assert(boot.includes('hideStartupScreen();'));

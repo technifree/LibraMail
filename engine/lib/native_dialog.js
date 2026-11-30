@@ -10,7 +10,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 function safeDefaultName(value) {
   const name = String(value || 'LibraMail-sauvegarde.zip')
@@ -24,9 +24,44 @@ function defaultDirectory() {
   return fs.existsSync(documents) ? documents : os.homedir();
 }
 
+// Best effort X11 transient parent. Do not attach to an unrelated active
+// window. Probe available options because Zenity versions differ.
+function linuxDialogArgs(command, args) {
+  if (process.platform !== 'linux' || !['zenity','yad','kdialog'].includes(command)) return args;
+  const probe = (cmd, argv) => spawnSync(cmd, argv, {encoding:'utf8',timeout:800,windowsHide:true,maxBuffer:256*1024});
+  const helpResult = probe(command, ['--help-all']);
+  const help = String(helpResult.stdout || '')+' '+String(helpResult.stderr || '');
+  let owner = '';
+  if (process.env.DISPLAY && /--attach(?:[=\s]|$)/m.test(help)) {
+    const active = probe('xprop',['-root','_NET_ACTIVE_WINDOW']);
+    const match = String(active.stdout || '').match(/0x[0-9a-f]+/i);
+    if (match && match[0] !== '0x0') {
+      const title = probe('xprop',['-id',match[0],'_NET_WM_NAME','WM_NAME']);
+      if (/"LibraMail(?:[\s"—-]|$)/i.test(String(title.stdout || ''))) owner=match[0];
+    }
+  }
+  const out = [...args];
+  if (owner) out.unshift(command === 'kdialog' ? '--attach' : `--attach=${owner}`, ...(command === 'kdialog' ? [owner] : []));
+  if (command === 'yad' && /--on-top(?:[\s,]|$)/m.test(help)) out.unshift('--on-top');
+  return out;
+}
+function psLiteral(value) { return "'" + String(value).replace(/'/g,"''") + "'"; }
+function windowsOwnedDialogScript(script) {
+  // The transient owner exists only for this native dialog, never for
+  // the application window. Dispose it even on cancellation or error.
+  const content = script.replace(/^Add-Type -AssemblyName System.Windows.Forms;\s*/, '').replace(/\$dialog\.ShowDialog\(\)/g,'$dialog.ShowDialog($owner)');
+  return [
+    '$ErrorActionPreference = "Stop"', 'Add-Type -AssemblyName System.Windows.Forms',
+    '$owner = New-Object System.Windows.Forms.Form', '$owner.TopMost = $true',
+    '$owner.ShowInTaskbar = $false', '$owner.Opacity = 0', '$owner.Width = 1', '$owner.Height = 1',
+    '$owner.Show()', '$owner.Activate()',
+    `try { ${content} } finally { if ($dialog) { $dialog.Dispose() }; $owner.Dispose() }`,
+  ].join('; ');
+}
+
 function runCommand(command, args) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    const child = spawn(command, linuxDialogArgs(command,args), {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       env: process.env,
@@ -122,12 +157,12 @@ function windowsCandidates({ mode, title, defaultName }) {
   const dialogClass = mode === 'save' ? 'SaveFileDialog' : 'OpenFileDialog';
   const properties = [
     `$dialog = New-Object System.Windows.Forms.${dialogClass}`,
-    `$dialog.Title = ${JSON.stringify(String(title))}`,
+    `$dialog.Title = ${psLiteral(title)}`,
     '$dialog.Filter = "Sauvegarde LibraMail (*.zip)|*.zip|Tous les fichiers (*.*)|*.*"',
-    `$dialog.InitialDirectory = ${JSON.stringify(defaultDirectory())}`,
+    `$dialog.InitialDirectory = ${psLiteral(defaultDirectory())}`,
   ];
   if (mode === 'save') {
-    properties.push(`$dialog.FileName = ${JSON.stringify(safeDefaultName(defaultName))}`);
+    properties.push(`$dialog.FileName = ${psLiteral(safeDefaultName(defaultName))}`);
     properties.push('$dialog.OverwritePrompt = $true');
   }
   properties.push('if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.FileName }');
@@ -136,8 +171,8 @@ function windowsCandidates({ mode, title, defaultName }) {
     ...properties,
   ].join('; ');
   return [
-    { command: 'powershell.exe', args: ['-NoProfile', '-STA', '-Command', script] },
-    { command: 'pwsh', args: ['-NoProfile', '-STA', '-Command', script] },
+    { command: 'powershell.exe', args: ['-NoProfile', '-STA', '-Command', windowsOwnedDialogScript(script)] },
+    { command: 'pwsh', args: ['-NoProfile', '-STA', '-Command', windowsOwnedDialogScript(script)] },
   ];
 }
 
@@ -209,15 +244,15 @@ function windowsEmlCandidates({ title }) {
   const script = [
     'Add-Type -AssemblyName System.Windows.Forms',
     '$dialog = New-Object System.Windows.Forms.OpenFileDialog',
-    `$dialog.Title = ${JSON.stringify(String(title))}`,
+    `$dialog.Title = ${psLiteral(title)}`,
     '$dialog.Filter = "Messages EML (*.eml)|*.eml|Tous les fichiers (*.*)|*.*"',
-    `$dialog.InitialDirectory = ${JSON.stringify(defaultDirectory())}`,
+    `$dialog.InitialDirectory = ${psLiteral(defaultDirectory())}`,
     '$dialog.Multiselect = $true',
     'if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $dialog.FileNames | ForEach-Object { Write-Output $_ } }',
   ].join('; ');
   return [
-    { command: 'powershell.exe', args: ['-NoProfile', '-STA', '-Command', script] },
-    { command: 'pwsh', args: ['-NoProfile', '-STA', '-Command', script] },
+    { command: 'powershell.exe', args: ['-NoProfile', '-STA', '-Command', windowsOwnedDialogScript(script)] },
+    { command: 'pwsh', args: ['-NoProfile', '-STA', '-Command', windowsOwnedDialogScript(script)] },
   ];
 }
 
@@ -275,14 +310,14 @@ function windowsDirectoryCandidates({ title }) {
   const script = [
     'Add-Type -AssemblyName System.Windows.Forms',
     '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog',
-    `$dialog.Description = ${JSON.stringify(String(title))}`,
-    `$dialog.SelectedPath = ${JSON.stringify(defaultDirectory())}`,
+    `$dialog.Description = ${psLiteral(title)}`,
+    `$dialog.SelectedPath = ${psLiteral(defaultDirectory())}`,
     '$dialog.ShowNewFolderButton = $true',
     'if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }',
   ].join('; ');
   return [
-    { command: 'powershell.exe', args: ['-NoProfile', '-STA', '-Command', script] },
-    { command: 'pwsh', args: ['-NoProfile', '-STA', '-Command', script] },
+    { command: 'powershell.exe', args: ['-NoProfile', '-STA', '-Command', windowsOwnedDialogScript(script)] },
+    { command: 'pwsh', args: ['-NoProfile', '-STA', '-Command', windowsOwnedDialogScript(script)] },
   ];
 }
 
@@ -341,15 +376,15 @@ function windowsFilesCandidates({ title }) {
   const script = [
     'Add-Type -AssemblyName System.Windows.Forms',
     '$dialog = New-Object System.Windows.Forms.OpenFileDialog',
-    `$dialog.Title = ${JSON.stringify(String(title))}`,
+    `$dialog.Title = ${psLiteral(title)}`,
     '$dialog.Filter = "Tous les fichiers (*.*)|*.*"',
-    `$dialog.InitialDirectory = ${JSON.stringify(defaultDirectory())}`,
+    `$dialog.InitialDirectory = ${psLiteral(defaultDirectory())}`,
     '$dialog.Multiselect = $true',
     'if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $dialog.FileNames | ForEach-Object { Write-Output $_ } }',
   ].join('; ');
   return [
-    { command: 'powershell.exe', args: ['-NoProfile', '-STA', '-Command', script] },
-    { command: 'pwsh', args: ['-NoProfile', '-STA', '-Command', script] },
+    { command: 'powershell.exe', args: ['-NoProfile', '-STA', '-Command', windowsOwnedDialogScript(script)] },
+    { command: 'pwsh', args: ['-NoProfile', '-STA', '-Command', windowsOwnedDialogScript(script)] },
   ];
 }
 

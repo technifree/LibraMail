@@ -30,11 +30,56 @@ function expectedEmlPath(baseDir, row) {
   return path.join(baseDir, 'mail', String(row.account_id || ''), folder, `${row.uid}.eml`);
 }
 
+// A missing key is not proof of a new profile. Check the index AND every
+// store, including stores with no corresponding account or index entry.
+// Read failures are intentionally propagated: absence must be established.
+function assertNoEncryptedData(baseDataDir) {
+  const inspect = (file, check) => {
+    const database = new Database(file, { readonly: true, fileMustExist: true });
+    try { return check(database); }
+    finally { database.close(); }
+  };
+  const exists = file => {
+    try { fs.statSync(file); return true; }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  };
+  const index = path.join(baseDataDir, 'index.db');
+  const indexExists = exists(index);
+  if (!indexExists && ['-wal', '-shm', '-journal'].some(suffix => exists(index + suffix))) {
+    throw new Error('Index local incomplet : aucune nouvelle clé ne sera créée');
+  }
+  if (indexExists) {
+    const encrypted = inspect(index, database => {
+      const columns = new Set(database.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
+      const conditions = [];
+      if (columns.has('storage_kind')) conditions.push("storage_kind = 'encrypted'");
+      if (columns.has('snippet')) conditions.push("snippet LIKE 'enc1:%'");
+      return conditions.length > 0 && Boolean(database.prepare(`SELECT 1 FROM messages WHERE ${conditions.join(' OR ')} LIMIT 1`).get());
+    });
+    if (encrypted) throw new Error('Clé maître manquante pour des messages chiffrés existants : récupération nécessaire');
+  }
+  const dir = path.join(baseDataDir, 'mailstore');
+  if (!exists(dir)) return;
+  const names = fs.readdirSync(dir);
+  for (const name of names) {
+    const sidecar = name.match(/^(.*\.db)-(?:wal|shm|journal)$/i);
+    if (sidecar && !names.includes(sidecar[1])) {
+      throw new Error('Magasin local incomplet : aucune nouvelle clé ne sera créée');
+    }
+    if (!name.toLowerCase().endsWith('.db')) continue;
+    const file = path.join(dir, name);
+    if (inspect(file, database => Boolean(database.prepare('SELECT 1 FROM raw_messages LIMIT 1').get()))) {
+      throw new Error('Clé maître manquante pour un magasin chiffré existant : récupération nécessaire');
+    }
+  }
+}
+
 function ensureMasterKey() {
   if (masterKey) return masterKey;
   try {
     let encoded = credentialStore.readServiceSecret(MASTER_SECRET);
     if (!encoded) {
+      assertNoEncryptedData(dataDir);
       encoded = crypto.randomBytes(32).toString('base64');
       credentialStore.writeServiceSecret(MASTER_SECRET, encoded);
     }
