@@ -96,6 +96,30 @@ function createProfileKeyring(stateRoot, { Entry = null } = {}) {
   }
   function removeRaw(key) { assertReady(); remove(scope.service, runtimeKey(key)); }
 
+  // Transaction snapshots live in a distinct, profile-scoped namespace.
+  // They contain raw values (including vault1 ciphertext) so recovery does
+  // not depend on either the previous or the restored master password.
+  function restoreSlot(id, key) {
+    assertReady();
+    if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) throw new Error('Transaction de restauration invalide');
+    const digest = crypto.createHash('sha256').update(validateKey(key)).digest('hex');
+    return `restore:${id}:${digest}`;
+  }
+  function readRestoreSnapshot(id, key) {
+    const raw = read(scope.service, restoreSlot(id, key));
+    if (raw === null) return { present: false };
+    if (raw === '0') return { present: true, value: null };
+    if (!raw.startsWith('1:') || raw.length <= 2) throw new Error('Instantané de secret invalide');
+    return { present: true, value: raw.slice(2) };
+  }
+  function saveRestoreSnapshot(id, key, value) {
+    if (value !== null && (typeof value !== 'string' || !value)) throw new Error('Instantané de secret invalide');
+    const slot = restoreSlot(id, key);
+    if (read(scope.service, slot) !== null) throw new Error('Instantané de restauration déjà présent');
+    write(scope.service, slot, value === null ? '0' : `1:${value}`);
+  }
+  function removeRestoreSnapshot(id, key) { remove(scope.service, restoreSlot(id, key)); }
+
   // Only for the future startup migrator: snapshots are ephemeral, never
   // logged or persisted to disk. A migrated profile cannot consult legacy.
   function inspectPending(key) {
@@ -172,6 +196,6 @@ function createProfileKeyring(stateRoot, { Entry = null } = {}) {
     }
     return { migrated: true, copied: items.filter(item => item.value !== null).length };
   }
-  return Object.freeze({ scope, isReady: () => readMarker(scope), inspectLegacy, inspectPending, migrate, readRaw, writeRaw, removeRaw });
+  return Object.freeze({ scope, isReady: () => readMarker(scope), inspectLegacy, inspectPending, migrate, readRaw, writeRaw, removeRaw, readRestoreSnapshot, saveRestoreSnapshot, removeRestoreSnapshot });
 }
-module.exports = { profileScope, createProfileKeyring, accountKey, serviceKey, LEGACY_SERVICE };
+module.exports = { profileScope, createProfileKeyring, accountKey, serviceKey, validateKey, LEGACY_SERVICE };
