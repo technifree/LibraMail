@@ -165,10 +165,13 @@ function applyRestoreTransaction(lock, ring, staged, changes, { verify, checkpoi
   if (!STAGE.test(stage) || staged.stagingRoot !== path.join(c.root, stage) ||
       staged.dataDir !== path.join(staged.stagingRoot, 'data')) throw new Error('Préparation de restauration hors profil');
   const keys = new Set();
-  const items = changes.map(({ key, value }) => {
+  const items = changes.map(change => {
+    const {key,value}=change;
     if (validateKey(key) !== key || keys.has(key) || (value !== null && (typeof value !== 'string' || !value))) throw new Error('Modification de secret invalide');
     keys.add(key);
-    return { key, value, previous: ring.readRaw(key) };
+    const previous = ring.readRaw(key);
+    if (Object.hasOwn(change, 'expected') && previous !== change.expected) throw new Error('Le coffre a changé depuis la préparation de la restauration');
+    return { key, value, previous };
   });
   let j = { format: FORMAT, version: 1, service: ring.scope.service, id: crypto.randomBytes(16).toString('hex'), stage, keys: [...keys], phase: 'preparing' };
   const p = paths(c, j);
