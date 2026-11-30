@@ -94,7 +94,16 @@ async function rejected(archive, pattern, pass=password) {
     master.init(active); master.enable('active-master-password'); protectedValue=master.protectSecret('original-secret','test');
     fixtureSetup(); fs.copyFileSync(path.join(active,'security.json'),path.join(data,'security.json'));
     let archive=await zip();
-    const result=await prepareRestore(archive,profile,{password,Database});
+    // A caller may use an alias (including a Windows junction); staging
+    // must use the exact same native path as the isolated keyring.
+    const alias=path.join(root,'profile-alias');
+    fs.symlinkSync(profile,alias,process.platform==='win32'?'junction':'dir');
+    const result=await prepareRestore(archive,alias,{password,Database});
+    assert.equal(path.dirname(result.stagingRoot),fs.realpathSync.native(profile));
+    assert.equal(result.stagingRoot,fs.realpathSync.native(result.stagingRoot));
+    assert.equal(result.dataDir,path.join(result.stagingRoot,'data'));
+    assert.equal(result.dataDir,fs.realpathSync.native(result.dataDir));
+    fs.unlinkSync(alias);
     assert.deepEqual(result.summary,{messages:2,snippets:1,stores:2,unindexed:1,keyRequired:true,accounts:1,calendars:0,masterPassword:true});
     assert(!Object.hasOwn(result,'key')); assert(!fs.existsSync(path.join(result.stagingRoot,'source.zip')));
     fs.rmSync(result.stagingRoot,{recursive:true}); checkActive();

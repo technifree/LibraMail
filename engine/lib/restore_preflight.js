@@ -56,7 +56,7 @@ function checkLegacyPaths(data, Database) {
       if (row.eml_path && !path.isAbsolute(row.eml_path)) candidates.push(path.resolve(data, row.eml_path));
       const found = candidates.some(file => {
         if (!inside(data, path.resolve(file))) return false;
-        try { return fs.lstatSync(file).isFile() && inside(data, fs.realpathSync(file)); }
+        try { return fs.lstatSync(file).isFile() && inside(data, fs.realpathSync.native(file)); }
         catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false; throw error; }
       });
       if (!found) throw new Error('Message EML absent du contenu de la sauvegarde');
@@ -65,10 +65,10 @@ function checkLegacyPaths(data, Database) {
 }
 
 async function prepareRestore(sourcePath, stateRoot, { password = '', onProgress, Database = null } = {}) {
-  const root = fs.realpathSync(path.resolve(stateRoot));
-  const source = fs.realpathSync(path.resolve(sourcePath));
+  const root = fs.realpathSync.native(path.resolve(stateRoot));
+  const source = fs.realpathSync.native(path.resolve(sourcePath));
   const activeData = path.join(root, 'data');
-  const actualData = fs.existsSync(activeData) ? fs.realpathSync(activeData) : activeData;
+  const actualData = fs.existsSync(activeData) ? fs.realpathSync.native(activeData) : activeData;
   if (source === actualData || inside(actualData, source)) throw new Error('Déplacez la sauvegarde en dehors du dossier data');
   if (!fs.statSync(source).isFile()) throw new Error('Fichier de sauvegarde invalide');
   const stagingRoot = await fsp.mkdtemp(path.join(root, '.libramail-restore-'));
@@ -87,7 +87,7 @@ async function prepareRestore(sourcePath, stateRoot, { password = '', onProgress
       key = mailStore.unwrapKeyEnvelope(encryption.keyEnvelope, password);
     }
     const extracted = await backup.extractArchive(archive, stagingRoot, { onProgress });
-    const dataDir = fs.realpathSync(extracted.dataDir);
+    const dataDir = fs.realpathSync.native(extracted.dataDir);
     const DB = Database || require('better-sqlite3');
     const accounts = readAccounts(dataDir);
     const config = JSON.parse(await fsp.readFile(path.join(dataDir, 'config.json'), 'utf8'));

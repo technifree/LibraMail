@@ -21,7 +21,9 @@ const {acquireProfileLock}=require('../engine/lib/profile_runtime');
 const {applyRestoreTransaction}=require('../engine/lib/restore_transaction');
 const {prepareSecretPlan}=require('../engine/lib/restore_secret_plan');
 const caldav=require('../engine/lib/calendar_caldav_credentials');
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'lm071-restore-secrets-'));
+// Use the same canonical root as the profile lock and keyring (Windows
+// may return a short or differently cased path from os.tmpdir()).
+const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'lm071-restore-secrets-')));
 const active=path.join(root,'data');
 const values=new Map();let writes=0;
 class Entry {
@@ -92,6 +94,8 @@ try{
   const snapshot=new Map(values), beforeWrites=writes;
   const opts={recoveryPassword,archivedMasterPassword:archivedPassword,currentMasterPassword:oldPassword,Database};
   const a=stage(true);
+  assert.equal(root,ring.scope.root);
+  assert.throws(()=>prepareSecretPlan(lock,ring,{...a,dataDir:active},opts),/hors profil/);
   assert.throws(()=>prepareSecretPlan(lock,ring,a,{...opts,archivedMasterPassword:'incorrect-password'}),/incorrect/);
   assert.throws(()=>prepareSecretPlan(lock,ring,a,{...opts,recoveryPassword:'incorrect-password'}),/incorrect/);
   assert.throws(()=>prepareSecretPlan(lock,ring,a,{...opts,currentMasterPassword:'incorrect-password'}),/confirmation/);
