@@ -38,6 +38,7 @@
     googleMock: { enabled: false, connected: false, connectionId: null, mock: null },
     editingGoogleEtag: null,
     editingRemoteEvent: false,
+    editingIcs: false,
     editingRemoteWritable: false,
     summaryTimer: null,
     refreshNoticeTimer: null,
@@ -755,17 +756,17 @@
     document.getElementById('planner-end-time').value = timeValue(end);
   }
 
-  function renderGoogleEditorNotice({ remote = false, writable = false, caldav = false } = {}) {
+  function renderGoogleEditorNotice({ remote = false, writable = false, caldav = false, ics = false } = {}) {
     const notice = document.getElementById('planner-remote-readonly');
     if (!notice) return;
     notice.classList.toggle('hidden', !remote);
     notice.classList.toggle('writable', remote && writable);
     const text = notice.querySelector('span');
-    if (text) text.textContent = t(caldav
+    if (text) text.textContent = t(ics ? 'planner.icsReadOnlyEvent' : caldav
       ? (writable ? 'planner.caldavWritableEvent' : 'planner.caldavReadOnlyEvent')
       : (writable ? 'planner.googleWritableEvent' : 'planner.googleReadOnlyEvent'));
     const icon = notice.querySelector('i');
-    if (icon) icon.className = caldav ? 'fa-solid fa-cloud' : 'fa-brands fa-google';
+    if (icon) icon.className = ics ? 'fa-solid fa-calendar' : caldav ? 'fa-solid fa-cloud' : 'fa-brands fa-google';
   }
 
   function syncEditorTargetMode({ clearPending = false } = {}) {
@@ -784,14 +785,16 @@
   }
 
   function setRemoteEditorMode(event = null) {
-    const remote = Boolean(event?.remoteCalendarId);
+    const ics = Boolean(event?.subscriptionId || event?.subscriptionName);
+    const remote = Boolean(event?.remoteCalendarId) || ics;
     const caldav = caldavEvent(event);
-    const writable = remote && (caldav
+    const writable = remote && !ics && (caldav
       ? event.remoteCalendarAccessRole === 'caldav-readWrite' && /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(String(event.remoteEtag || '')) && !String(event.remoteEventId || '').includes('#') && Boolean(event.remoteEventId)
       : googleWritableRole(event?.remoteCalendarAccessRole) && Boolean(event.remoteEtag));
     const readOnly = remote && !writable;
-    state.editingGoogleEtag = remote && !caldav ? String(event.remoteEtag || '') : null;
+    state.editingGoogleEtag = remote && !caldav && !ics ? String(event.remoteEtag || '') : null;
     state.editingRemoteEvent = remote;
+    state.editingIcs = ics;
     state.editingRemoteWritable = writable;
     // Snapshot the ETag at opening; an automatic refresh must not replace it.
     state.editingCalDav = caldav ? { id: Number(event.id), remoteCalendarId: Number(event.remoteCalendarId), expectedEtag: event.remoteEtag, startAt: Number(event.startAt), endAt: Number(event.endAt), allDay: Boolean(event.allDay) } : null;
@@ -800,7 +803,7 @@
     const editor = document.getElementById('planner-editor');
     editor?.classList.toggle('remote-readonly', readOnly);
     editor?.classList.toggle('remote-writable', writable);
-    renderGoogleEditorNotice({ remote, writable, caldav });
+    renderGoogleEditorNotice({ remote, writable, caldav, ics });
     [
       'planner-title', 'planner-category', 'planner-all-day',
       'planner-start-date', 'planner-start-time', 'planner-end-date', 'planner-end-time',
@@ -877,7 +880,7 @@
     if (!caldavEvent(event)) loadPlannerAttachments(event.id);
     document.getElementById('planner-form-error').textContent = '';
     setRemoteEditorMode(event);
-    if (!event.remoteCalendarId) document.getElementById('btn-planner-delete').classList.remove('hidden');
+    if (!event.remoteCalendarId && !state.editingIcs) document.getElementById('btn-planner-delete').classList.remove('hidden');
     setEditorAllDay(Boolean(event.allDay));
     syncEndConstraints(false);
     document.getElementById('planner-editor').classList.remove('hidden');
@@ -1071,7 +1074,7 @@
   async function deleteEvent() {
     if (state.caldavWriteBusy || state.caldavWriteBlocked) return;
     if (state.editingRemoteEvent && !state.editingRemoteWritable) {
-      App.status(t(state.editingCalDav ? 'planner.caldavReadOnlyEvent' : 'planner.googleReadOnlyEvent'), 'info');
+      App.status(t(state.editingIcs ? 'planner.icsReadOnlyEvent' : state.editingCalDav ? 'planner.caldavReadOnlyEvent' : 'planner.googleReadOnlyEvent'), 'info');
       return;
     }
     const id = Number(document.getElementById('planner-event-id').value || 0);
@@ -1104,6 +1107,7 @@
         App.status(t('planner.googleConflictDelete'), 'info');
         return;
       }
+      if (result?.removed !== true) throw new Error(t('planner.deleteNotConfirmed'));
       closeEditor();
       await loadEvents();
       App.status(t('planner.deleted'), 'success');

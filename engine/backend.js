@@ -42,6 +42,7 @@ const rpcSecurity = require('./lib/rpc_security');
 const atomicFile = require('./lib/atomic_file');
 const composeAttachments = require('./lib/compose_attachments');
 const { createProfileRuntime } = require('./lib/profile_runtime');
+const { prepareRestore } = require('./lib/restore_preflight');
 
 const PORT = 47800;
 const APP_VERSION = '0.7.0';
@@ -79,7 +80,6 @@ const CALENDAR_ATTACHMENTS_DIR = path.join(DATA, 'planner-attachments');
 const RETENTION_CHECK_MS = 6 * 60 * 60 * 1000;
 const OUTBOX_CHECK_MS = 30 * 1000;
 const CALENDAR_SUBSCRIPTION_CHECK_MS = 60 * 1000;
-const RUNTIME_DATA_FILES = new Set(['engine.log', 'engine.stdout.log', 'engine.stderr.log', 'engine-startup.log', 'eml-import.log']);
 // LibraMail 0.6.0 — simulateur Google Calendar strictement opt-in.
 // Aucune interface ni donnée simulée n'est exposée sans cette variable.
 const GOOGLE_CALENDAR_MOCK_ENABLED = process.env.LIBRAMAIL_GOOGLE_CALENDAR_MOCK === '1';
@@ -87,13 +87,9 @@ const googleCalendarMockService = GOOGLE_CALENDAR_MOCK_ENABLED
   ? calendarGoogleMock.createGoogleCalendarMockService()
   : null;
 
-function isRuntimeDataFile(name) {
-  return RUNTIME_DATA_FILES.has(String(name || '').replace(/\\/g, '/'));
-}
-
 fs.mkdirSync(STATE_ROOT, { recursive: true });
 const profileRuntime = createProfileRuntime(STATE_ROOT);
-profileRuntime.assertNoInterruptedRestore();
+profileRuntime.recoverInterruptedRestore();
 fs.mkdirSync(DATA, { recursive: true });
 fs.mkdirSync(CALENDAR_ATTACHMENTS_DIR, { recursive: true });
 
@@ -103,8 +99,7 @@ fs.mkdirSync(CALENDAR_ATTACHMENTS_DIR, { recursive: true });
 masterPassword.init(DATA);
 
 function recoverInterruptedRestore() {
-  // A9b2b: do not run the old destructive rollback against the shared
-  // or newly isolated keyring. A9c will implement transactional recovery.
+  // Recovery is completed before opening DATA. Never run old rollback code.
   profileRuntime.assertNoInterruptedRestore();
 }
 
@@ -337,6 +332,7 @@ function loadRuntimeState() {
   }
   config = { ...defaultConfig, ...loadJson(CONFIG_FILE, {}) };
   migrateTrustedSenders();
+  db.reconcileAllowedInboxSpam();
 }
 
 let runtimeInitialized = false;
@@ -407,7 +403,16 @@ function restartRuntimeAfterSecurityChange() {
   startAccountRuntime({ resolveFolders: false });
 }
 
-if (!masterPassword.isLocked()) initializeRuntimeState();
+let runtimeInitError = false;
+if (!masterPassword.isLocked()) {
+  try { initializeRuntimeState(); }
+  catch (error) {
+    runtimeInitError = true;
+    try { mailStore.close(); } catch {}
+    try { db.close(); } catch {}
+    console.error('[LibraMail] Initialisation sécurisée impossible :', error.message);
+  }
+}
 
 // LibraMail 0.5.0 - protection RPC WebSocket local :
 // - écoute loopback uniquement ;
@@ -437,6 +442,11 @@ let calendarSubscriptionTimer = null;
 let calendarSubscriptionSyncBusy = false;
 let shuttingDown = false;
 let maintenanceOperation = null;
+let restoreRestartRequired = false;
+let activeRpcRequests = 0;
+let activeAccountInitializations = 0;
+let activeRoleSyncs = 0;
+const activeServerActions = new Set();
 let folderMaintenanceOperation = null;
 let caldavTimer = null;
 let caldavInitialTimer = null;
@@ -487,7 +497,7 @@ async function runStartupStorageMigration() {
 async function ensureStartupStorageMigration() {
   if (startupMigrationCompleted) return startupMigrationPromise;
   if (startupMigrationStarted) return startupMigrationPromise;
-  if (masterPassword.isLocked()) return false;
+  if (masterPassword.isLocked() || !runtimeInitialized || maintenanceOperation || shuttingDown) return false;
 
   startupMigrationStarted = true;
   let result;
@@ -517,7 +527,7 @@ wss.on('listening', () => {
     + (locked ? ' — verrouillé' : ` — ${accounts.length} compte(s)`)
   );
 
-  if (locked) {
+  if (locked || !runtimeInitialized) {
     console.log('[LibraMail] Mot de passe principal requis avant chargement des données.');
     return;
   }
@@ -1131,7 +1141,9 @@ async function syncRole(account, folder, role, source, signal = null) {
   // Elle appartient à l'opération de maintenance en cours et ne doit pas
   // émettre sync.progress seule : sans sync.started/sync.done associés,
   // l'interface créerait une fausse relève qui resterait animée.
-  return imap.syncFolder(account, folder, DATA, null, { role, signal });
+  activeRoleSyncs++;
+  try { return await imap.syncFolder(account, folder, DATA, null, { role, signal }); }
+  finally { activeRoleSyncs--; }
 }
 
 function clearSyncRun(accountId, runId) {
@@ -1259,9 +1271,9 @@ async function withFolderMaintenance(kind, task) {
     throw new Error('Une sauvegarde ou une restauration est en cours.');
   }
 
-  await waitForStoppingSyncs();
   folderMaintenanceOperation = kind;
   try {
+    await waitForStoppingSyncs();
     return await task();
   } finally {
     folderMaintenanceOperation = null;
@@ -1271,6 +1283,7 @@ async function withFolderMaintenance(kind, task) {
 
 async function syncAccount(account, source = 'manual') {
   if (!account) throw new Error('Compte introuvable');
+  if (maintenanceOperation || shuttingDown || !runtimeInitialized) return { skipped: true, added: 0, indexed: 0, changed: 0, removed: 0 };
   if (folderMaintenanceOperation) {
     if (source === 'manual') {
       throw new Error('Une opération sur les dossiers est en cours. Réessayez lorsqu’elle est terminée.');
@@ -1506,7 +1519,11 @@ function serverActionSafe(message, action) {
   if (!message) return;
   const account = getAccount(message.account_id);
   if (account?.receiveProtocol === 'pop3' || isLocalImportedMessage(message)) return;
-  if (account) imap.serverAction(account, message.folder, message.uid, action).catch(() => {});
+  if (account) {
+    const task = imap.serverAction(account, message.folder, message.uid, action);
+    activeServerActions.add(task);
+    task.catch(() => {}).finally(() => activeServerActions.delete(task));
+  }
 }
 
 // 0.6.2 : envoyer un seul STORE par groupe de messages, plutôt qu'une
@@ -1746,89 +1763,81 @@ async function markViewRead(target = {}) {
 }
 
 async function setMessageSpamState(message, isSpam, { persistSenderRule = false } = {}) {
-  if (!message) return false;
-  const decision = db.spamRuleDecision(message.from_addr);
-  if (isSpam && (decision?.action === 'allow' || db.isTrustedEmail(message.from_addr))) {
+  if (!message || !['inbox','junk'].includes(message.folder_role)) return false;
+  const senderAddress = String(message.from_addr || '').trim().toLowerCase();
+  const validSender = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(senderAddress);
+  const automaticRulePrefix = 'LibraMail:manual-spam:';
+  const existingRule = validSender ? db.listSpamRules().find(rule => rule.kind === 'email' && rule.value === senderAddress) : null;
+  const decision = db.spamRuleDecision(senderAddress);
+  if (isSpam && (decision?.action === 'allow' || db.isTrustedEmail(senderAddress))) {
     throw new Error('Cet expéditeur est autorisé. Retirez-le d’abord des expéditeurs autorisés ou du carnet de confiance.');
   }
-  const raw = readLocalMessage(message).toString('utf8');
+  // An explicit user block must not be silently erased by a message action.
+  // A manual not-junk action can remove an automatic block or create an
+  // exact-address exception to a domain rule (the UI explains this).
+  if (!isSpam && existingRule?.action === 'block' && !String(existingRule.notes || '').startsWith(automaticRulePrefix)) {
+    throw new Error('Cet expéditeur est bloqué manuellement. Modifiez d’abord sa règle antispam.');
+  }
+  const raw = readLocalMessage(message);
   const parsed = await simpleParser(raw);
+  const contentHash = crypto.createHash('sha256').update(raw).digest('hex');
   const corpus = `${message.subject || ''} ${message.from_addr || ''} ${parsed.text || ''}`;
   const wanted = isSpam ? 1 : 0;
-  if (Number(message.is_spam) !== wanted) {
-    if (isSpam) spam.train(corpus, true);
-    else {
-      spam.untrain(corpus, true);
-      spam.train(corpus, false);
-    }
-    db.db.prepare('UPDATE messages SET is_spam=? WHERE id=?').run(wanted, message.id);
-    db.recordSenderSeen({
-      email: message.from_addr,
-      name: message.from_name,
-      subject: message.subject,
-      date: message.date,
-      isSpam: wanted,
-    });
+  let movedToInbox = false, remoteMoved = false, localMove = false, account, inbox;
+  if (!isSpam && message.folder_role === 'junk') {
+    account = getAccount(message.account_id);
+    if (!account) throw new Error('Compte introuvable');
+    const local = isLocalImportedMessage(message) || account.receiveProtocol === 'pop3';
+    const folders = local ? account.folderMap || {} : await ensureFolderMap(account);
+    inbox = isLocalImportedMessage(message) ? 'Local/Imported' : folders.inbox || 'INBOX';
+    const alreadyInbox = message.folder === inbox || (String(message.folder).toUpperCase() === 'INBOX' && String(inbox).toUpperCase() === 'INBOX');
+    if (!local && !alreadyInbox) {
+      // Do not move an arbitrary folder just because a stale index says junk.
+      if (!folders.junk || message.folder !== folders.junk) throw new Error('Dossier indésirable non confirmé. Effectuez une relève avant de réessayer.');
+      const validity = Number(db.getSyncState(account.id,message.folder)?.uidvalidity);
+      if (!Number.isSafeInteger(validity) || validity <= 0 || !Number.isSafeInteger(Number(message.uid)) || Number(message.uid) <= 0) throw new Error('SENDER_SELECTION_CHANGED');
+      await imap.moveUids(account,message.folder,[message.uid],inbox,{expectedUidValidity:validity});
+      remoteMoved = true;
+    } else { movedToInbox = true; localMove = local; }
   }
-  if (persistSenderRule && String(message.from_addr || '').trim()) {
-    const senderAddress = String(message.from_addr).trim().toLowerCase();
-    const automaticRulePrefix = 'LibraMail:manual-spam:';
-    const rules = db.listSpamRules();
-    const existingRule = rules.find(rule =>
-      rule.kind === 'email' && String(rule.value || '').toLowerCase() === senderAddress
-    );
-    if (isSpam) {
-      let rule = existingRule;
-      const isExistingAutomatic = String(existingRule?.notes || '').startsWith(automaticRulePrefix);
-      if (!existingRule || existingRule.action !== 'block' || isExistingAutomatic) {
-        const previous = existingRule && !isExistingAutomatic
-          ? {
-              action: existingRule.action,
-              label: existingRule.label || '',
-              notes: existingRule.notes || '',
-            }
-          : null;
-        const encodedPrevious = Buffer.from(JSON.stringify(previous), 'utf8').toString('base64');
-        rule = db.saveSpamRule({
-          kind: 'email',
-          value: senderAddress,
-          action: 'block',
-          label: 'Déclaration manuelle',
-          notes: automaticRulePrefix + encodedPrevious,
-        });
-      }
-      const changed = db.applySpamRuleToExistingMessages(rule);
-      broadcast('spam.rules.updated', { rule, changed, automatic: true });
-    } else {
-      const automaticRule = existingRule &&
-        existingRule.action === 'block' &&
-        String(existingRule.notes || '').startsWith(automaticRulePrefix)
-        ? existingRule
-        : null;
-      if (automaticRule) {
-        const encodedPrevious = String(automaticRule.notes).slice(automaticRulePrefix.length);
-        let previous = null;
-        try {
-          previous = JSON.parse(Buffer.from(encodedPrevious, 'base64').toString('utf8'));
-        } catch {}
-        db.removeSpamRule(automaticRule.id);
-        let restoredRule = null;
-        if (previous && ['allow', 'block'].includes(previous.action)) {
-          restoredRule = db.saveSpamRule({
-            kind: 'email',
-            value: senderAddress,
-            action: previous.action,
-            label: previous.label || '',
-            notes: previous.notes || '',
-          });
-        }
-        broadcast('spam.rules.updated', {
-          removedId: automaticRule.id,
-          restoredRule,
-          automatic: true,
-        });
-      }
+  let rule = null, changed = 0;
+  db.db.transaction(() => {
+    // Only undo training actually recorded by this version. Old spam flags
+    // do not prove that the message was trained as spam.
+    const previous = message.spam_training;
+    if (previous !== wanted) {
+      if (previous === 0 || previous === 1) spam.untrain(corpus,previous===1);
+      spam.train(corpus,isSpam);
     }
+    if (movedToInbox && localMove) {
+      // Local UIDs may collide when the same account has several folders.
+      const clash = db.db.prepare('SELECT id FROM messages WHERE account_id=? AND folder=? AND uid=? AND id<>?').get(message.account_id,inbox,message.uid,message.id);
+      const uid = clash ? db.nextLocalUid(message.account_id,inbox) : message.uid;
+      db.db.prepare("UPDATE messages SET folder=?, folder_role='inbox', uid=?, is_spam=0, spam_training=0 WHERE id=?").run(inbox,uid,message.id);
+    } else if (movedToInbox) db.db.prepare("UPDATE messages SET folder_role='inbox', is_spam=0, spam_training=0 WHERE id=?").run(message.id);
+    else db.db.prepare('UPDATE messages SET is_spam=?, spam_training=? WHERE id=?').run(remoteMoved ? 1 : wanted,wanted,message.id);
+    if (persistSenderRule && validSender) {
+      if (isSpam) {
+        rule = existingRule?.action === 'block' ? existingRule : db.saveSpamRule({kind:'email',value:senderAddress,action:'block',label:'Déclaration manuelle',notes:automaticRulePrefix+Buffer.from('null').toString('base64')});
+      } else {
+        // Never allow an entire domain from a single message action.
+        rule = existingRule?.action === 'allow' ? existingRule : db.saveSpamRule({kind:'email',value:senderAddress,action:'allow',label:'Pas indésirable',notes:'LibraMail:manual-ham'});
+      }
+      changed = db.applySpamRuleToExistingMessages(rule);
+    }
+    if (Number(message.is_spam) !== wanted || previous !== wanted) db.recordSenderSeen({email:message.from_addr,name:message.from_name,subject:message.subject,date:message.date,isSpam:wanted});
+  })();
+  if (rule) broadcast('spam.rules.updated',{rule,changed,automatic:true});
+  if (remoteMoved) {
+    // A confirmed MOVE changes UID. Keep the old encrypted cache until an
+    // INBOX refresh succeeds; if it fails, do not claim a successful local
+    // restoration or discard the only cached MIME copy.
+    try { await syncRole(account,inbox,'inbox','not-spam'); }
+    catch { throw new Error('Message déplacé sur le serveur. Relève de la boîte de réception à réessayer.'); }
+    const copy = db.db.prepare("SELECT id FROM messages WHERE account_id=? AND folder=? AND folder_role='inbox' AND storage_sha256=? AND id<>? LIMIT 1").get(account.id,inbox,contentHash,message.id);
+    if (!copy) throw new Error('Message déplacé sur le serveur, copie locale conservée. Relancez la relève pour confirmer sa présence dans la boîte de réception.');
+    removeLocalFiles(db.deleteMessages([message.id]));
+    broadcast('folder.updated',{kind:'inbox',accountId:account.id});
   }
   return true;
 }
@@ -2014,7 +2023,7 @@ async function moveMessagesToTrash(messages, { source = 'manual', onProgress = n
       for (const accountId of accountIds) {
         const account = getAccount(accountId);
         const trash = account?.folderMap?.trash;
-        if (!account || !trash || shuttingDown) continue;
+        if (!account || !trash || shuttingDown || maintenanceOperation || !runtimeInitialized) continue;
         syncRole(account, trash, 'trash', source)
           .then(() => broadcast('folder.updated', { kind: 'trash', accountId }))
           .catch(error => console.warn('[LibraMail] Relève de corbeille :',
@@ -2212,7 +2221,7 @@ async function emptyTrash({ source = 'manual', onProgress = null } = {}) {
 }
 
 async function cleanupExpiredSpamForAccount(account, { source = 'retention', silent = false } = {}) {
-  if (maintenanceOperation || folderMaintenanceOperation) return { processed: 0, skipped: 'maintenance' };
+  if (!runtimeInitialized || shuttingDown || maintenanceOperation || folderMaintenanceOperation) return { processed: 0, skipped: 'maintenance' };
   if (!account || !Number(account.spamRetentionDays)) return { processed: 0, disabled: true };
   if (activeSyncs.has(account.id)) return { processed: 0, skipped: 'sync-active' };
   if (activeCleanups.has(account.id)) return activeCleanups.get(account.id);
@@ -2350,7 +2359,7 @@ function calendarSubscriptionIsDue(subscription, now = Date.now()) {
 }
 
 async function syncAllCalendarSubscriptions({ announce = false, dueOnly = false } = {}) {
-  if (calendarSubscriptionSyncBusy || maintenanceOperation || shuttingDown) return [];
+  if (!runtimeInitialized || calendarSubscriptionSyncBusy || maintenanceOperation || shuttingDown) return [];
   calendarSubscriptionSyncBusy = true;
   const results = [];
   try {
@@ -2385,6 +2394,7 @@ function stopAccountRuntime() {
 }
 
 function startAccountRuntime({ resolveFolders = false } = {}) {
+  if (!runtimeInitialized || masterPassword.isLocked() || maintenanceOperation || shuttingDown) return;
   if (caldavTimer) clearInterval(caldavTimer);
   if (caldavInitialTimer) clearTimeout(caldavInitialTimer);
   const syncCalDavDue = () => caldavRuntime.syncAll({ dueOnly: true }).catch(() => {});
@@ -2405,6 +2415,7 @@ function startAccountRuntime({ resolveFolders = false } = {}) {
   // Au démarrage, éviter de lancer le nettoyage pendant une relève.
   // S'il reste une relève en cours, on reporte simplement de cinq secondes.
   const runInitialRetentionCleanup = () => {
+    if (!runtimeInitialized || maintenanceOperation || shuttingDown) return;
     if (activeSyncs.size || activeSyncBatch) {
       setTimeout(runInitialRetentionCleanup, 5000).unref?.();
       return;
@@ -2523,129 +2534,66 @@ function publicBackupInspection(inspection) {
   };
 }
 
-function moveDataContents(sourceDir, targetDir, { keepEngineLog = false } = {}) {
-  fs.mkdirSync(targetDir, { recursive: true });
-  const names = fs.existsSync(sourceDir) ? fs.readdirSync(sourceDir) : [];
-  for (const name of names) {
-    if (keepEngineLog && isRuntimeDataFile(name)) continue;
-    fs.renameSync(path.join(sourceDir, name), path.join(targetDir, name));
+// A9c3b: no hot reload after changing a profile. Pending callbacks and
+// cached vault state must never see the restored database. Require exit and
+// a fresh engine process, including after any error following DB closure.
+async function importCompleteBackup({ sourcePath, password = '', archivedMasterPassword = '', currentMasterPassword = '', allowCredentialReset = false, allowWithoutSafetyBackup = false } = {}) {
+  ensureMaintenanceAvailable();
+  if (shuttingDown || !profileRuntime.isReady()) throw new Error('RESTORE_PROFILE_NOT_READY');
+  if (activeRpcRequests !== 1 || activeAccountInitializations || activeRoleSyncs || activeServerActions.size || pendingSeenByFolder.size || activeSyncMeta.size || activeSyncBatch || activeCleanups.size || scheduledSendBusy || calendarSubscriptionSyncBusy || imapMigrationManager.status().running || (runtimeInitialized && !startupMigrationCompleted)) {
+    throw new Error('RESTORE_BUSY');
   }
-}
-
-function clearDataContents(dataDir, { keepEngineLog = false } = {}) {
-  if (!fs.existsSync(dataDir)) return;
-  for (const name of fs.readdirSync(dataDir)) {
-    if (keepEngineLog && isRuntimeDataFile(name)) continue;
-    fs.rmSync(path.join(dataDir, name), { recursive: true, force: true });
-  }
-}
-
-async function importCompleteBackup(sourcePath, password = '') {
-  const resolvedSource = path.resolve(String(sourcePath || ''));
-  if (resolvedSource === DATA || resolvedSource.startsWith(DATA + path.sep)) {
-    throw new Error('Déplacez la sauvegarde en dehors du dossier data avant de la restaurer');
-  }
-  const inspection = await backup.inspectArchive(resolvedSource);
-  const importedEncryption = inspection.manifest?.mailStoreEncryption || {};
-  if (importedEncryption.enabled) {
-    if (!importedEncryption.keyEnvelope) throw new Error('Cette sauvegarde chiffrée ne contient pas de clé de récupération.');
-    mailStore.unwrapKeyEnvelope(importedEncryption.keyEnvelope, password);
-  }
-  let keyRollbackSecret = '';
-  fs.mkdirSync(BACKUPS_DIR, { recursive: true });
-  const safetyBackup = path.join(BACKUPS_DIR, `LibraMail-avant-restauration-${backupTimestamp()}.zip`);
-  broadcast('backup.progress', { kind: 'import', step: 'safety', completed: 0, total: 1, name: path.basename(safetyBackup) });
-  await exportCompleteBackup(safetyBackup, { kind: 'import', step: 'safety', password });
-
-  const stagingRoot = fs.mkdtempSync(path.join(STATE_ROOT, '.libramail-restore-'));
-  const rollbackRoot = path.join(STATE_ROOT, `.libramail-rollback-${process.pid}-${Date.now()}`);
-  let databaseClosed = false;
-  let oldDataMoved = false;
-
+  const hadRuntime = runtimeInitialized;
+  if (!hadRuntime && allowWithoutSafetyBackup !== true) throw new Error('RESTORE_SAFETY_REQUIRED');
+  maintenanceOperation = 'import';
+  let staged = null, safetyBackupPath = '';
   try {
-    const extractTotal = inspection.entries.filter(entry => {
-      if (!entry.name.startsWith('data/') || entry.isDirectory) return false;
-      const relative = entry.name.slice('data/'.length);
-      return !isRuntimeDataFile(relative) && !['index.db-wal', 'index.db-shm'].includes(relative);
-    }).length;
-    broadcast('backup.progress', { kind: 'import', step: 'extract', completed: 0, total: extractTotal, name: '' });
-    const extracted = await backup.extractArchive(resolvedSource, stagingRoot, {
-      onProgress: progressBroadcaster('import', 'extract'),
-    });
+    stopGoogleCalendarSensitiveRuntime('Restauration en cours');
+    stopAccountRuntime();
+    broadcast('backup.started', { kind: 'import' });
+    staged = await prepareRestore(sourcePath, STATE_ROOT, { password, onProgress: progressBroadcaster('import', 'extract') });
     broadcast('backup.progress', { kind: 'import', step: 'validate', completed: 0, total: 1, name: '' });
-    await backup.validateExtractedData(extracted.dataDir, { manifest: inspection.manifest, password });
+    const plan = profileRuntime.prepareRestoreSecrets(staged, { recoveryPassword: password, archivedMasterPassword, currentMasterPassword, allowCredentialReset: allowCredentialReset === true });
     broadcast('backup.progress', { kind: 'import', step: 'validate', completed: 1, total: 1, name: '' });
-    if (mailStore.status().available) {
-      keyRollbackSecret = `mailstore-rollback-${process.pid}-${Date.now()}`;
-      if (!mailStore.stashMasterKey(keyRollbackSecret)) keyRollbackSecret = '';
+    if (hadRuntime && allowWithoutSafetyBackup !== true) {
+      fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+      const target = path.join(BACKUPS_DIR, `LibraMail-avant-restauration-${backupTimestamp()}-${crypto.randomBytes(4).toString('hex')}.zip`);
+      try { await exportCompleteBackup(target, { kind: 'import', step: 'safety', password }); }
+      catch { throw new Error('RESTORE_SAFETY_FAILED'); }
+      safetyBackupPath = target;
     }
-    atomicFile.writeJsonAtomicSync(RESTORE_STATE_FILE, {
-      rollbackRoot,
-      stagingRoot,
-      sourcePath: resolvedSource,
-      keyRollbackSecret,
-      createdAt: new Date().toISOString(),
-    });
-
-    broadcast('backup.progress', { kind: 'import', step: 'apply', completed: 0, total: 1, name: '' });
+    if (shuttingDown) throw new Error('RESTORE_BUSY');
+    // Do not swallow a close failure or restart in this process. The plan
+    // is rechecked against raw keyring values at transaction application.
+    restoreRestartRequired = true;
+    runtimeInitialized = false;
     mailStore.close();
     db.close();
-    databaseClosed = true;
-    fs.mkdirSync(rollbackRoot, { recursive: true });
-    moveDataContents(DATA, rollbackRoot, { keepEngineLog: true });
-    oldDataMoved = true;
-    moveDataContents(extracted.dataDir, DATA);
-    if (importedEncryption.enabled) mailStore.importKeyEnvelope(importedEncryption.keyEnvelope, password);
-
-    db.init(DATA);
-    mailStore.init(DATA);
-    await migrateLocalStorage();
-    outbox.init(db.db, DATA);
-    databaseClosed = false;
-    loadRuntimeState();
-    broadcast('backup.progress', { kind: 'import', step: 'apply', completed: 1, total: 1, name: '' });
-
-    broadcast('backup.progress', { kind: 'import', step: 'finalize', completed: 0, total: 1, name: '' });
-    fs.rmSync(rollbackRoot, { recursive: true, force: true });
-    fs.rmSync(stagingRoot, { recursive: true, force: true });
-    if (keyRollbackSecret) mailStore.removeStashedMasterKey(keyRollbackSecret);
-    fs.rmSync(RESTORE_STATE_FILE, { force: true });
-    broadcast('backup.progress', { kind: 'import', step: 'finalize', completed: 1, total: 1, name: '' });
-    return {
-      restored: true,
-      safetyBackupPath: safetyBackup,
-      manifest: inspection.manifest,
-      accounts: accounts.length,
-      messages: Number(db.db.prepare('SELECT COUNT(*) FROM messages').pluck().get()) || 0,
-    };
+    masterPassword.lock();
+    accounts = [];
+    broadcast('backup.progress', { kind: 'import', step: 'apply', completed: 0, total: 1, name: '' });
+    profileRuntime.applyRestore(staged, plan);
+    const result = { restored: true, restartRequired: true, safetyBackupPath,
+      accounts: staged.summary.accounts, messages: Number(staged.manifest?.summary?.messages) || staged.summary.messages,
+      resetAccountSecrets: plan.summary.resetAccountSecrets, resetCalendarSecrets: plan.summary.resetCalendarSecrets };
+    broadcast('backup.done', { kind: 'import', ...result });
+    return result;
   } catch (error) {
-    try {
-      if (!databaseClosed) {
-        mailStore.close();
-        db.close();
-        databaseClosed = true;
-      }
-      if (oldDataMoved && fs.existsSync(rollbackRoot)) {
-        clearDataContents(DATA, { keepEngineLog: true });
-        moveDataContents(rollbackRoot, DATA);
-      }
-      if (keyRollbackSecret) mailStore.restoreStashedMasterKey(keyRollbackSecret);
-      db.init(DATA);
-      mailStore.init(DATA);
-      await migrateLocalStorage();
-      outbox.init(db.db, DATA);
-      databaseClosed = false;
-      loadRuntimeState();
-    } catch (rollbackError) {
-      // Le marqueur et le dossier de retour arrière sont volontairement
-      // conservés : le prochain démarrage tentera de remettre l'ancien état.
-      throw new Error(`${error.message}. La restauration automatique de l’état précédent a aussi échoué : ${rollbackError.message}. La sauvegarde de sécurité se trouve dans ${safetyBackup}`);
+    // Never delete staged data referenced by a pending or ambiguous journal.
+    if (staged) {
+      try {
+        profileRuntime.assertNoInterruptedRestore();
+        fs.rmSync(staged.stagingRoot, { recursive: true, force: true });
+      } catch {}
     }
-    fs.rmSync(stagingRoot, { recursive: true, force: true });
-    fs.rmSync(rollbackRoot, { recursive: true, force: true });
-    if (keyRollbackSecret) mailStore.removeStashedMasterKey(keyRollbackSecret);
-    fs.rmSync(RESTORE_STATE_FILE, { force: true });
-    throw error;
+    const message = restoreRestartRequired ? `RESTORE_RESTART_REQUIRED:${error.message}` : error.message;
+    broadcast('backup.error', { kind: 'import', error: message });
+    throw new Error(message);
+  } finally {
+    if (!restoreRestartRequired) {
+      maintenanceOperation = null;
+      if (hadRuntime && !shuttingDown) startAccountRuntime({ resolveFolders: false });
+    }
   }
 }
 
@@ -3017,7 +2965,7 @@ async function sendMailNow(accountId, mail) {
 }
 
 async function processScheduledMessages() {
-  if (scheduledSendBusy || maintenanceOperation || shuttingDown) return;
+  if (!runtimeInitialized || scheduledSendBusy || maintenanceOperation || shuttingDown) return;
   scheduledSendBusy = true;
   try {
     let item;
@@ -3108,6 +3056,8 @@ const methods = {
     return {
       ...masterPassword.status(),
       runtimeReady: runtimeInitialized,
+      recoveryOnly: runtimeInitError,
+      restoreAvailable: profileRuntime.isReady(),
       locale: ['fr', 'en'].includes(String(publicConfig.locale || ''))
         ? String(publicConfig.locale)
         : defaultConfig.locale,
@@ -3119,6 +3069,7 @@ const methods = {
   },
 
   'security.unlock': async ({ password = '' } = {}) => {
+    if (runtimeInitError) throw new Error('RESTORE_PROFILE_NOT_READY');
     const before = masterPassword.status();
     if (!before.enabled) {
       if (!runtimeInitialized) initializeRuntimeState();
@@ -3320,9 +3271,7 @@ const methods = {
     };
   }),
 
-  // Temporary guard for this development lot; A9c must re-enable only
-  // after transactional restore and security-state reload are implemented.
-  'backup.import': async () => { throw new Error('Restauration temporairement désactivée (migration du coffre en cours de qualification)'); },
+  'backup.import': importCompleteBackup,
 
   // ---------- Import local de messages EML ----------
   'eml.selectImportPaths': async () => ({
@@ -3915,12 +3864,12 @@ const methods = {
     if (!message) return { processed: 0 };
     return moveMessagesToTrash([message], { source: 'delete' });
   },
-  'messages.markSpam': async ({ id, isSpam }) => {
+  'messages.markSpam': async ({ id, isSpam }) => withFolderMaintenance('spam-classification', async () => {
     const message = db.getMessage(id);
     if (!message) throw new Error('Message introuvable');
-    await setMessageSpamState(message, Boolean(isSpam), { persistSenderRule: Boolean(isSpam) });
+    await setMessageSpamState(message, Boolean(isSpam), { persistSenderRule: true });
     return spam.stats();
-  },
+  }),
   'messages.markViewRead': async ({ view: target } = {}) => markViewRead(target),
   'messages.selectionForView': async ({ view: target, conversationMode = true } = {}) =>
     selectionItemsForView(target, conversationMode),
@@ -3951,25 +3900,25 @@ const methods = {
     const messages = resolveTrashRestoreSelection(items);
     return restoreMessagesFromTrash(messages, { source: 'batch-restore-conversations' });
   },
-  'messages.batchMarkSpam': async ({ items, isSpam }) => {
+  'messages.batchMarkSpam': async ({ items, isSpam }) => withFolderMaintenance('spam-classification', async () => {
     const messages = resolveSelection(items);
     let processed = 0;
     let skipped = 0;
     const errors = [];
     for (const message of messages) {
-      if (['sent', 'trash'].includes(message.folder_role)) {
+      if (!['inbox','junk'].includes(message.folder_role) || (!isSpam && !Number(message.is_spam) && message.folder_role !== 'junk')) {
         skipped++;
         continue;
       }
       try {
-        await setMessageSpamState(message, Boolean(isSpam), { persistSenderRule: Boolean(isSpam) });
-        processed++;
+        if (await setMessageSpamState(db.getMessage(message.id), Boolean(isSpam), { persistSenderRule: true })) processed++;
+        else skipped++;
       } catch (error) {
         errors.push({ id: message.id, error: error.message });
       }
     }
     return { processed, skipped, errors, stats: spam.stats() };
-  },
+  }),
 
   'spam.rules.list': async () => ({
     rules: db.listSpamRules(),
@@ -4091,6 +4040,7 @@ const methods = {
     if (numericId) {
       const existing = db.getCalendarEvent(numericId);
       if (!existing) throw new Error('Rendez-vous introuvable');
+      if (existing.subscriptionId) throw new Error('CALENDAR_ICS_READ_ONLY');
       if (existing.remoteCalendarId) {
         assertCalDavReadOnly(existing.remoteCalendarId);
         const result = await runGoogleCalendarWrite(existing.remoteCalendarId, assertActive => writeEngine.updateEvent(numericId, event || {}, {expectedEtag,assertActive}));
@@ -4124,6 +4074,7 @@ const methods = {
   'calendar.remove': async ({ id, expectedEtag } = {}) => {
     const numericId = Number(id);
     const existing = db.getCalendarEvent(numericId);
+    if (existing?.subscriptionId) throw new Error('CALENDAR_ICS_READ_ONLY');
     if (existing?.remoteCalendarId) {
       assertCalDavReadOnly(existing.remoteCalendarId);
       const result = await runGoogleCalendarWrite(existing.remoteCalendarId, assertActive => googleCalendarWriteEngine().deleteEvent(numericId, {expectedEtag,assertActive}));
@@ -4367,6 +4318,7 @@ const methods = {
     db.listCalendarAttachments(eventId).map(publicCalendarAttachment),
   'calendar.attachments.addPaths': async ({ eventId, paths = [] } = {}) => {
     const event = db.getCalendarEvent(eventId);
+    if (event?.subscriptionId) throw new Error('CALENDAR_ICS_READ_ONLY');
     if (event?.remoteCalendarId) throw new Error('Les pièces jointes LibraMail ne sont pas synchronisées avec Google Calendar');
     const attachments = copyCalendarAttachmentFiles(eventId, paths);
     broadcast('calendar.changed', { action: 'attachments-updated', id: Number(eventId) });
@@ -4377,6 +4329,7 @@ const methods = {
   'calendar.attachments.remove': async ({ id } = {}) => {
     const row = db.getCalendarAttachment(id);
     const event = row ? db.getCalendarEvent(row.eventId) : null;
+    if (event?.subscriptionId) throw new Error('CALENDAR_ICS_READ_ONLY');
     if (event?.remoteCalendarId) throw new Error('Les pièces jointes LibraMail ne sont pas synchronisées avec Google Calendar');
     const removed = removeCalendarAttachmentFile(id);
     if (removed && row) {
@@ -4718,18 +4671,24 @@ wss.on('connection', socket => {
         'security.status',
         'security.unlock',
         'app.shutdown',
+        'backup.selectImportPath',
+        'backup.inspect',
+        'backup.import',
       ]);
-      if (masterPassword.isLocked() && !allowedWhileLocked.has(String(method || ''))) {
+      if ((masterPassword.isLocked() || runtimeInitError || !runtimeInitialized) && !allowedWhileLocked.has(String(method || ''))) {
         throw new Error('LibraMail est verrouillé');
       }
-      if (maintenanceOperation) {
+      if (maintenanceOperation && !(restoreRestartRequired && method === 'app.shutdown')) {
         throw new Error(maintenanceOperation === 'import'
           ? 'Une restauration des données est en cours'
           : 'Une sauvegarde des données est en cours');
       }
       const handler = methods[method];
       if (!handler) throw new Error(`Méthode inconnue : ${method}`);
-      const result = await handler(params || {});
+      activeRpcRequests++;
+      let result;
+      try { result = await handler(params || {}); }
+      finally { activeRpcRequests--; }
       if (socket.readyState === 1) socket.send(JSON.stringify({ id, ok: true, result }));
     } catch (error) {
       if (socket.readyState === 1) {
@@ -4757,9 +4716,14 @@ function shutdown() {
 }
 
 async function initializeAccount(account) {
-  try { await ensureFolderMap(account, { force: true }); } catch {}
-  startWatch(account);
-  scheduleAccount(account);
+  if (maintenanceOperation || shuttingDown || !runtimeInitialized) return;
+  activeAccountInitializations++;
+  try {
+    try { await ensureFolderMap(account, { force: true }); } catch {}
+    if (maintenanceOperation || shuttingDown || !runtimeInitialized) return;
+    startWatch(account);
+    scheduleAccount(account);
+  } finally { activeAccountInitializations--; }
 }
 
 const launcherParentArgument = process.argv.find(argument => String(argument).startsWith('--libramail-parent-pid='));

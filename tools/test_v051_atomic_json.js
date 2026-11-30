@@ -97,7 +97,10 @@ function read(relative) {
     const backend = read('engine/backend.js');
     assert(backend.includes("require('./lib/atomic_file')"));
     assert(backend.includes('atomicFile.writeJsonAtomicSync(file, object)'));
-    assert(backend.includes('atomicFile.writeJsonAtomicSync(RESTORE_STATE_FILE'));
+    const restore = read('engine/lib/restore_transaction.js');
+    assert(restore.includes("require('./atomic_file')"));
+    assert(restore.includes('atomic.writeJsonAtomicSync(c.marker, next)'));
+    assert(!restore.includes('fs.writeFileSync(c.marker'));
     assert(!backend.includes('fs.writeFileSync(RESTORE_STATE_FILE'));
 
     const masterPassword = read('engine/lib/master_password.js');

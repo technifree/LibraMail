@@ -1619,13 +1619,14 @@ const App = (() => {
     const security = await rpc('security.status');
     securityState = { ...securityState, ...(security || {}) };
 
-    if (security?.locked) {
+    if (security?.locked || security?.recoveryOnly) {
       document.documentElement.dataset.theme = security.theme || 'dark';
       await I18N.load(security.locale || 'fr');
       applyAppVersion();
       startupMessage(t('security.lockedTitle'));
       syncSecurityUi(securityState);
       showSecurityLockScreen();
+      if (security.recoveryOnly) setSecurityText('security-unlock-error', t('backup.restoreProfileNotReady'), 'error');
       hideStartupScreen();
       return;
     }
@@ -5353,9 +5354,11 @@ const App = (() => {
     } else if (action === 'local-folder') {
       openLocalFolderMenu(sourceElement, [selectionItemFromRow(row)]);
     } else if (action === 'spam') {
+      const isSpam = view.type === 'sender' ? !Boolean(row.is_spam) : view.type !== 'spam';
+      if (!isSpam && !await confirmAction({title:t('selection.notSpamTitle'),message:t('selection.notSpamMessage'),confirmLabel:t('action.notspam'),icon:'fa-shield',danger:false,note:''})) return;
       const result = await rpc('messages.batchMarkSpam', {
         items: [selectionItemFromRow(row)],
-        isSpam: view.type === 'sender' ? !Boolean(row.is_spam) : view.type !== 'spam',
+        isSpam,
       });
       if (!Number(result.processed) && result.errors?.length) {
         status(`${t('error')} : ${result.errors[0].error}`, 'error');
@@ -5693,7 +5696,7 @@ const App = (() => {
       });
       const errorCount = Array.isArray(result.errors) ? result.errors.length : 0;
       status(errorCount
-        ? t('contacts.spamSkippedTrusted', { processed: result.processed || 0, skipped: errorCount })
+        ? `${t('selection.processed', { count: result.processed || 0 })} — ${result.errors[0].error}`
         : t('selection.processed', { count: result.processed || 0 }),
       errorCount ? 'error' : 'success');
 
@@ -9026,6 +9029,7 @@ const App = (() => {
     card?.classList.toggle('is-busy', backupBusy);
     [
       'btn-export-backup', 'btn-import-backup', 'backup-password', 'backup-password-confirm',
+      'restore-current-master', 'restore-archived-master', 'restore-allow-reset', 'restore-without-safety',
       'btn-import-eml', 'eml-import-account', 'eml-import-mode', 'eml-import-local-folder',
     ].forEach(id => {
       const control = document.getElementById(id);
@@ -9200,7 +9204,7 @@ const App = (() => {
       confirmLabel: t('backup.importButton'),
       icon: 'fa-box-archive',
       danger: true,
-      note: t('backup.importWarning'),
+      note: t(document.getElementById('restore-without-safety')?.checked ? 'backup.confirmWithoutSafety' : 'backup.importWarning'),
     });
     if (!accepted) {
       setBackupOperationStatus('');
@@ -9211,7 +9215,13 @@ const App = (() => {
 
     setBackupOperationStatus(t('backup.importing'), 'busy');
     try {
-      const result = await rpc('backup.import', { sourcePath, password });
+      const result = await rpc('backup.import', {
+        sourcePath, password,
+        currentMasterPassword: document.getElementById('restore-current-master')?.value || '',
+        archivedMasterPassword: document.getElementById('restore-archived-master')?.value || '',
+        allowCredentialReset: document.getElementById('restore-allow-reset')?.checked === true,
+        allowWithoutSafetyBackup: document.getElementById('restore-without-safety')?.checked === true,
+      });
       const message = t('backup.imported', {
         accounts: Number(result.accounts) || 0,
         messages: Number(result.messages) || 0,
@@ -9220,17 +9230,94 @@ const App = (() => {
       setBackupProgress({ label: t('backup.importComplete'), percent: 100, detail: '', state: 'success' });
       setBackupOperationStatus(message, 'success');
       status(message, 'success');
-      setTimeout(() => window.location.reload(), 1200);
+      await finishRestoreAndExit(message);
     } catch (error) {
+      if (String(error.message).startsWith('RESTORE_RESTART_REQUIRED:')) {
+        await finishRestoreAndExit(`${t('error')} : ${restoreErrorMessage(error)}`);
+        return;
+      }
       console.error('[LibraMail] Import de la sauvegarde :', error);
+      error = new Error(restoreErrorMessage(error));
       setBackupProgress({ label: t('backup.failed'), percent: null, detail: error.message, state: 'error' });
       setBackupOperationStatus(`${t('error')} : ${error.message}`, 'error');
       status(`${t('error')} : ${error.message}`, 'error');
     } finally {
+      for (const id of ['restore-current-master', 'restore-archived-master']) document.getElementById(id).value = '';
+      resetSecurityPasswordUi(document.querySelector('.backup-settings-card'));
+      for (const id of ['restore-allow-reset', 'restore-without-safety']) document.getElementById(id).checked = false;
       setBackupBusy(false);
     }
   }
 
+  function restoreErrorMessage(error) {
+    const raw = String(error?.message || error || '');
+    const code = raw.split(':')[0];
+    const keys = { RESTORE_PROFILE_NOT_READY:'backup.restoreProfileNotReady', RESTORE_BUSY:'backup.restoreBusy', RESTORE_SAFETY_REQUIRED:'backup.confirmWithoutSafety', RESTORE_SAFETY_FAILED:'backup.restoreSafetyFailed' };
+    if (keys[code]) return t(keys[code]);
+    return raw.replace(/^RESTORE_RESTART_REQUIRED:/, '');
+  }
+
+  async function finishRestoreAndExit(message) {
+    // Never reload into the old process or re-enable application actions.
+    await confirmAction({title:t('backup.restartTitle'), message, note:t('backup.restartHint'), confirmLabel:t('app.quit'), danger:false});
+    await shutdownEngineAndExit();
+  }
+
+  let lockedRestoreSource = '';
+  async function selectLockedRestore() {
+    if (securityOperationBusy || !securityState.restoreAvailable) return;
+    securityOperationBusy = true;
+    lockedRestoreSource = '';
+    document.getElementById('locked-restore-file').textContent = '';
+    document.getElementById('locked-restore-confirm').checked = false;
+    const btn = document.getElementById('btn-locked-restore');
+    btn.disabled = true;
+    try {
+      const selection = await rpc('backup.selectImportPath');
+      if (!selection?.path) return;
+      const inspection = await rpc('backup.inspect',{sourcePath:selection.path});
+      lockedRestoreSource = selection.path;
+      document.getElementById('locked-restore-file').textContent = `${selection.path} — ${inspection.manifest?.createdAt || ''}`;
+      btn.disabled = false;
+    } catch (error) { setSecurityText('locked-restore-status',restoreErrorMessage(error),'error'); }
+    finally { securityOperationBusy = false; }
+  }
+  async function runLockedRestore() {
+    if (securityOperationBusy || !lockedRestoreSource || !securityState.restoreAvailable) return;
+    if (!document.getElementById('locked-restore-confirm').checked) {
+      setSecurityText('locked-restore-status',t('backup.confirmWithoutSafety'),'error'); return;
+    }
+    securityOperationBusy = true;
+    const controls = [...document.querySelectorAll('#locked-restore-panel input,#locked-restore-panel button,#security-unlock-form button')];
+    controls.forEach(c=>c.disabled=true);
+    setSecurityText('locked-restore-status',t('backup.importing'),'busy');
+    let mustExit = false;
+    try {
+      const result = await rpc('backup.import',{
+        sourcePath:lockedRestoreSource,
+        password:document.getElementById('locked-restore-recovery').value,
+        currentMasterPassword:document.getElementById('locked-restore-current').value,
+        archivedMasterPassword:document.getElementById('locked-restore-archived').value,
+        allowCredentialReset:document.getElementById('locked-restore-reset').checked,
+        allowWithoutSafetyBackup:true,
+      });
+      mustExit = Boolean(result.restartRequired);
+      setSecurityText('locked-restore-status',t('backup.restartHint'),'success');
+    } catch (error) {
+      mustExit = String(error.message).startsWith('RESTORE_RESTART_REQUIRED:');
+      setSecurityText('locked-restore-status',restoreErrorMessage(error)+(mustExit?' — '+t('backup.restartHint'):''),'error');
+    } finally {
+      for (const id of ['locked-restore-recovery','locked-restore-current','locked-restore-archived']) document.getElementById(id).value='';
+      resetSecurityPasswordUi(document.getElementById('locked-restore-panel'));
+      document.querySelectorAll('#locked-restore-panel input[type=checkbox]').forEach(c=>c.checked=false);
+      controls.forEach(c=>c.disabled=false);
+      securityOperationBusy=false;
+      if(mustExit) {
+        controls.forEach(c=>c.disabled=true);
+        document.getElementById('btn-security-unlock-quit').disabled=false;
+      }
+    }
+  }
 
   async function importEmlMessages() {
     if (backupBusy || !accounts.length) return;
@@ -9586,6 +9673,7 @@ const App = (() => {
     closeModals();
     screen.classList.remove('hidden');
     screen.setAttribute('aria-hidden', 'false');
+    document.getElementById('locked-restore-panel')?.classList.toggle('hidden', !securityState.restoreAvailable);
     setSecurityText('security-unlock-error', '');
     resetSecurityPasswordUi(screen);
     updateSecurityRetryUi(Number(securityState.retryAfterMs) || 0);
@@ -9631,7 +9719,7 @@ const App = (() => {
         securityState.retryAfterMs = retryAfterMs;
         updateSecurityRetryUi(retryAfterMs);
       } else {
-        setSecurityText('security-unlock-error', t('security.incorrectPassword'), 'error');
+        setSecurityText('security-unlock-error', /Mot de passe principal incorrect/i.test(rawMessage) ? t('security.incorrectPassword') : restoreErrorMessage(error), 'error');
       }
       if (input) { input.value = ''; input.focus(); }
     } finally {
@@ -11428,6 +11516,8 @@ const App = (() => {
     document.getElementById('security-unlock-form')?.addEventListener('submit', event => { event.preventDefault(); unlockLibraMail(); });
     wireSecurityPasswordInputs();
     document.getElementById('btn-security-unlock-quit')?.addEventListener('click', shutdownEngineAndExit);
+    document.getElementById('btn-locked-restore-select')?.addEventListener('click', selectLockedRestore);
+    document.getElementById('btn-locked-restore')?.addEventListener('click', runLockedRestore);
     document.getElementById('btn-add-spam-rule')?.addEventListener('click', addSpamRuleFromSettings);
     document.getElementById('spam-rule-search')?.addEventListener('input', renderSpamRuleSettings);
     const collectedSpamDetails = document.querySelector('.spam-collected-box');
