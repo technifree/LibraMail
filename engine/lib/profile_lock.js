@@ -10,6 +10,7 @@ const LOCK_FILE = '.libramail-profile.lock';
 const RECOVERY_DIR = '.libramail-profile.recovery.lock';
 const RECOVERY_OWNER_PREFIX = 'owner-';
 const MAX_LOCK_BYTES = 4096;
+const commandDiagnostics = [];
 
 // Linux filesystem magic values known to be local. eCryptfs is included because
 // it is commonly layered over a local filesystem and is used by Linux Mint.
@@ -22,7 +23,7 @@ const LOCAL_LINUX_FILESYSTEMS = new Set([
   0xF15F,       // eCryptfs
 ]);
 
-function runCommand(command, args, timeout = 2500, env = process.env) {
+function runCommand(command, args, timeout = 2500, env = process.env, diagnosticLabel = command) {
   const result = spawnSync(command, args, {
     encoding: 'utf8',
     windowsHide: true,
@@ -30,8 +31,24 @@ function runCommand(command, args, timeout = 2500, env = process.env) {
     maxBuffer: 64 * 1024,
     env,
   });
+
+  const stdout = String(result.stdout || '').trim();
+
+  if (result.error || result.status !== 0 || !stdout) {
+    const stderr = String(result.stderr || '')
+      .trim().replace(/\s+/g, ' ').slice(0, 180);
+
+    const reason = result.error
+      ? `${result.error.code || result.error.name}: ${result.error.message}`
+      : `exit=${result.status}, signal=${result.signal || 'none'}${stdout ? '' : ', stdout vide'}`;
+
+    commandDiagnostics.push(
+      `${diagnosticLabel}: ${reason}${stderr ? `; stderr=${stderr}` : ''}`
+    );
+  }
+
   if (result.error || result.status !== 0) return null;
-  return String(result.stdout || '').trim();
+  return stdout;
 }
 
 function readMachineIdentity() {
@@ -58,7 +75,7 @@ function readMachineIdentity() {
       '-NonInteractive',
       '-Command',
       "$ErrorActionPreference='Stop'; $v=(Get-ItemPropertyValue -Path 'HKLM:\\SOFTWARE\\Microsoft\\Cryptography' -Name MachineGuid -ErrorAction Stop); [Console]::Write($v)",
-    ]);
+    ], 2500, process.env, 'windows-machine-id');
     return value ? `windows:${value.toLowerCase()}` : null;
   }
 
@@ -98,7 +115,7 @@ function readBootIdentity() {
       '-NonInteractive',
       '-Command',
       "$ErrorActionPreference='Stop'; $v=(Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime().Ticks; [Console]::Write($v)",
-    ]);
+    ], 2500, process.env, 'windows-boot-id');
     return value && /^\d+$/.test(value) ? `windows:${value}` : null;
   }
 
@@ -166,7 +183,7 @@ function readProcessStartIdentity(pid) {
       '-NonInteractive',
       '-Command',
       `$ErrorActionPreference='Stop'; $p=Get-Process -Id ${Number(pid)} -ErrorAction Stop; [Console]::Write($p.StartTime.ToUniversalTime().Ticks)`,
-    ]);
+    ], 2500, process.env, 'windows-process-start');
     return value && /^\d+$/.test(value) ? `windows:${value}` : null;
   }
 
@@ -201,15 +218,35 @@ function getPidNamespace() {
 }
 
 function createOwnerRecord(role = 'engine') {
+  commandDiagnostics.length = 0;
+
   const processStart = readProcessStartIdentity(process.pid);
   const bootId = getBootIdentity();
   const machineId = getMachineIdentity();
   const pidNamespace = getPidNamespace();
   const host = os.hostname();
-  if (!processStart || !bootId || !machineId || !host
-    || (process.platform === 'linux' && !pidNamespace)) {
-    throw new Error('Impossible d’établir une identité fiable du processus et de l’ordinateur : verrouillage du profil refusé');
+
+  const missing = [];
+  if (!processStart) missing.push('processStart');
+  if (!bootId) missing.push('bootId');
+  if (!machineId) missing.push('machineId');
+  if (!host) missing.push('host');
+  if (process.platform === 'linux' && !pidNamespace) {
+    missing.push('pidNamespace');
   }
+
+  if (missing.length) {
+    const details = commandDiagnostics.length
+      ? `; commandes: ${commandDiagnostics.join(' | ')}`
+      : '; aucune erreur de commande enregistrée (sortie vide ou format inattendu possible)';
+
+    throw new Error(
+      `Impossible d’établir une identité fiable : verrouillage du profil refusé. Identité absente : ${missing.join(', ')}${details}`
+    );
+  }
+
+  commandDiagnostics.length = 0;
+
   return {
     version: 2,
     role,
