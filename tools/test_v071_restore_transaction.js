@@ -73,8 +73,9 @@ if(process.argv[2]==='crash') {
       const child=spawnSync(process.execPath,[__filename,'crash',root,point],{encoding:'utf8'});
       assert(child.signal==='SIGKILL'||(process.platform==='win32'&&child.status!==0),child.stderr);
       assert(fs.existsSync(path.join(root,'crash-confirmation')));
-      // The child is confirmed dead. Production stale locks require an
-      // explicit operator check (A9b2b), not automatic deletion by PID.
+      // This test covers restore-transaction recovery. Profile-lock crash
+      // recovery is covered separately by test_v072_profile_lock_recovery.js.
+      // Remove only the confirmed-dead child lock to isolate this test.
       fs.rmSync(path.join(root,'.libramail-profile.lock'),{force:true});
       const {lock,ring}=fixture(root);
       assert.equal(recoverRestoreTransaction(lock,ring).committed,point==='committed');
@@ -113,6 +114,6 @@ if(process.argv[2]==='crash') {
     assert.throws(()=>recoverRestoreTransaction(lock,ring),/Instantané de secret manquant/);
     assert(fs.existsSync(path.join(root,marker))); assert(fs.existsSync(path.join(root,`.libramail-rollback-${j.id}`,'old','original')));
     assert.equal(ring.readRaw(oldKey),'new-key'); lock.release();
-    console.log('[OK] LibraMail 0.7.1 A9c2 : journal, remplacement de répertoire, secrets bruts, interruptions réelles et reprise');
+    console.log('[OK] LibraMail 0.7.2 A9c2 : journal, remplacement de répertoire, secrets bruts, interruptions réelles et reprise');
   } finally { fs.rmSync(base,{recursive:true,force:true}); }
 }

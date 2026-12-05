@@ -167,8 +167,30 @@ if nc -z 127.0.0.1 47800 2>/dev/null; then
 fi
 "$APP_ROOT/runtime/node/bin/node" "$APP_ROOT/engine/backend.js" >>"$LOG" 2>&1 &
 ENGINE_PID=$!
-cleanup() { kill "$ENGINE_PID" 2>/dev/null || true; wait "$ENGINE_PID" 2>/dev/null || true; }
-trap cleanup EXIT HUP INT TERM
+engine_is_running() {
+  kill -0 "$ENGINE_PID" 2>/dev/null || return 1
+  local state
+  state="$(ps -o stat= -p "$ENGINE_PID" 2>/dev/null | tr -d '[:space:]' || true)"
+  [[ -z "$state" || "$state" != Z* ]]
+}
+
+cleanup() {
+  trap - EXIT HUP INT TERM
+  if engine_is_running; then
+    kill -TERM "$ENGINE_PID" 2>/dev/null || true
+    for ((i=0;i<100;i++)); do
+      engine_is_running || break
+      sleep 0.1
+    done
+    if engine_is_running; then
+      kill -KILL "$ENGINE_PID" 2>/dev/null || true
+    fi
+  fi
+  wait "$ENGINE_PID" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' HUP TERM
 for ((i=0;i<150;i++)); do
   if nc -z 127.0.0.1 47800 2>/dev/null; then break; fi
   kill -0 "$ENGINE_PID" 2>/dev/null || { echo 'LibraMail: moteur arrêté, voir engine.log' >> "$LOG"; exit 1; }

@@ -202,20 +202,34 @@ fi
 "$NODE_BIN" "$ENGINE_FILE" >>"$LOG_FILE" 2>&1 &
 ENGINE_PID=$!
 
+engine_is_running() {
+  [[ -n "${ENGINE_PID:-}" ]] || return 1
+  kill -0 "$ENGINE_PID" >/dev/null 2>&1 || return 1
+  local state
+  state="$(ps -o stat= -p "$ENGINE_PID" 2>/dev/null | tr -d '[:space:]' || true)"
+  [[ -z "$state" || "$state" != Z* ]]
+}
+
 cleanup() {
-  if [[ -n "${ENGINE_PID:-}" ]] && kill -0 "$ENGINE_PID" >/dev/null 2>&1; then
+  if engine_is_running; then
     kill -TERM "$ENGINE_PID" >/dev/null 2>&1 || true
-    for _ in $(seq 1 30); do
-      kill -0 "$ENGINE_PID" >/dev/null 2>&1 || break
+    # Give the backend's bounded graceful shutdown time to close databases
+    # and release its profile lock before using SIGKILL as a last resort.
+    for _ in $(seq 1 100); do
+      engine_is_running || break
       sleep 0.1
     done
-    if kill -0 "$ENGINE_PID" >/dev/null 2>&1; then
+    if engine_is_running; then
       kill -KILL "$ENGINE_PID" >/dev/null 2>&1 || true
     fi
+  fi
+  if [[ -n "${ENGINE_PID:-}" ]]; then
     wait "$ENGINE_PID" >/dev/null 2>&1 || true
   fi
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 for _ in $(seq 1 150); do
   port_is_open && break

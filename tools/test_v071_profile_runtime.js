@@ -87,6 +87,9 @@ if (mode === 'lock') {
   fs.unlinkSync(marker);
   fs.unlinkSync(profileScope(root).marker);
   assert.throws(()=>credentials.read(id,'imap'),/non initialisé/);
+  assert.equal(typeof runtime.release, 'function');
+  assert.equal(runtime.release(), true);
+  assert(!fs.existsSync(path.join(root,'.libramail-profile.lock')));
 } else {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'lm071-runtime-'));
   try {

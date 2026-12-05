@@ -4654,7 +4654,7 @@ const methods = {
 
   // ---------- Arrêt ----------
   'app.shutdown': async () => {
-    setTimeout(shutdown, 80);
+    setTimeout(() => shutdown(0), 80);
     return true;
   },
 };
@@ -4698,21 +4698,56 @@ wss.on('connection', socket => {
   });
 });
 
-function shutdown() {
+let shutdownFinalized = false;
+
+function shutdown(exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
-  rpcSecurity.removeSessionFile(STATE_ROOT, RPC_SESSION_TOKEN);
-  stopGoogleCalendarSensitiveRuntime('Arrêt de LibraMail');
-  imapMigrationManager.cancel();
-  imapMigrationManager.invalidatePreview();
-  stopAccountRuntime();
-  try { mailStore.close(); } catch {}
-  try { db.close(); } catch {}
-  for (const socket of sockets) {
-    try { socket.close(); } catch {}
+
+  // Arm the fallback before cleanup. If WebSocket shutdown stalls, the lock
+  // is explicitly released immediately before the process exits.
+  let forceTimer;
+  const finalize = code => {
+    if (shutdownFinalized) return;
+    shutdownFinalized = true;
+    if (forceTimer) clearTimeout(forceTimer);
+    try {
+      if (!profileRuntime.release()) {
+        console.error('[LibraMail] Le verrou du profil n’a pas pu être libéré proprement.');
+      }
+    } catch (error) {
+      console.error('[LibraMail] Erreur pendant la libération du verrou :', error.message);
+    }
+    process.exit(code);
+  };
+
+  forceTimer = setTimeout(() => {
+    console.error('[LibraMail] Arrêt gracieux incomplet : fermeture de secours.');
+    finalize(exitCode);
+  }, 2500);
+
+  const runCleanup = (label, action) => {
+    try { action(); }
+    catch (error) {
+      console.error(`[LibraMail] Nettoyage « ${label} » :`, error.message);
+    }
+  };
+
+  runCleanup('session RPC', () => rpcSecurity.removeSessionFile(STATE_ROOT, RPC_SESSION_TOKEN));
+  runCleanup('Google Calendar', () => stopGoogleCalendarSensitiveRuntime('Arrêt de LibraMail'));
+  runCleanup('migration IMAP', () => imapMigrationManager.cancel());
+  runCleanup('aperçu migration IMAP', () => imapMigrationManager.invalidatePreview());
+  runCleanup('comptes', () => stopAccountRuntime());
+  runCleanup('stockage des messages', () => mailStore.close());
+  runCleanup('base de données', () => db.close());
+  for (const socket of sockets) runCleanup('connexion WebSocket', () => socket.close());
+
+  try {
+    wss.close(() => finalize(exitCode));
+  } catch (error) {
+    console.error('[LibraMail] Fermeture WebSocket impossible :', error.message);
+    finalize(1);
   }
-  wss.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 500).unref?.();
 }
 
 async function initializeAccount(account) {
@@ -4752,13 +4787,19 @@ process.on('unhandledRejection', error => {
 process.on('uncaughtException', error => {
   if (imap.isExpectedCancellationError?.(error)) return;
   console.error('[LibraMail] Erreur non interceptée :', error);
+  // Node.js is no longer in a known-good state after an uncaught exception.
+  // Stop instead of keeping a partially initialized engine and its profile lock.
+  shutdown(1);
 });
 
 startupMigrationPromise.then(() => {
   if (!shuttingDown) startAccountRuntime({ resolveFolders: true });
 });
 
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
-process.on('exit', () => rpcSecurity.removeSessionFile(STATE_ROOT, RPC_SESSION_TOKEN));
+process.on('SIGINT', () => shutdown(0));
+process.on('SIGTERM', () => shutdown(0));
+process.on('exit', () => {
+  try { profileRuntime.release(); } catch {}
+  try { rpcSecurity.removeSessionFile(STATE_ROOT, RPC_SESSION_TOKEN); } catch {}
+});
 

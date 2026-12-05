@@ -2,42 +2,12 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
-const { createProfileKeyring, profileScope } = require('./profile_keyring');
+const { createProfileKeyring } = require('./profile_keyring');
 const { buildMigrationPlan } = require('./profile_keyring_migration');
 const credentials = require('./credential_store');
 const master = require('./master_password');
 const { recoverRestoreTransaction, applyRestoreTransaction } = require('./restore_transaction');
-
-// Lifetime lock for cooperating engines. Never break a stale lock automatically:
-// PID reuse, another OS session or a network filesystem can be ambiguous.
-// A crash requires explicit operator recovery after checking all instances.
-function acquireProfileLock(stateRoot) {
-  const scope = profileScope(stateRoot);
-  const file = path.join(scope.root, '.libramail-profile.lock');
-  const owner = JSON.stringify({ pid: process.pid, nonce: crypto.randomUUID() }) + '\n';
-  let fd;
-  try { fd = fs.openSync(file, 'wx', 0o600); }
-  catch (error) {
-    if (error.code === 'EEXIST') throw new Error('Profil LibraMail déjà utilisé ou verrou résiduel : fermer les instances et vérifier le verrou');
-    throw error;
-  }
-  try { fs.writeFileSync(fd, owner); fs.fsyncSync(fd); }
-  catch (error) { try { fs.unlinkSync(file); } catch {} throw error; }
-  finally { fs.closeSync(fd); }
-  let released = false;
-  function release() {
-    if (released) return;
-    released = true;
-    process.removeListener('exit', release);
-    try { if (fs.readFileSync(file, 'utf8') === owner) fs.unlinkSync(file); } catch {}
-  }
-  function assertHeld() {
-    if (released || fs.readFileSync(file, 'utf8') !== owner) throw new Error('Verrou du profil LibraMail perdu');
-  }
-  process.once('exit', release);
-  return Object.freeze({ scope, assertHeld, release });
-}
+const { acquireProfileLock } = require('./profile_lock');
 
 function createProfileRuntime(stateRoot, { Entry = null, Database = null } = {}) {
   const lock = acquireProfileLock(stateRoot);
@@ -79,7 +49,19 @@ function createProfileRuntime(stateRoot, { Entry = null, Database = null } = {})
       const result = ring.migrate(plan, () => { lock.assertHeld(); return true; });
       return { ...result, summary };
     }
-    return Object.freeze({ ensureReady, assertNoInterruptedRestore, recoverInterruptedRestore, prepareRestoreSecrets, applyRestore, isReady: () => ring.isReady() });
-  } catch (error) { lock.release(); throw error; }
+    return Object.freeze({
+      ensureReady,
+      assertNoInterruptedRestore,
+      recoverInterruptedRestore,
+      prepareRestoreSecrets,
+      applyRestore,
+      isReady: () => ring.isReady(),
+      release: lock.release,
+    });
+  } catch (error) {
+    lock.release();
+    throw error;
+  }
 }
+
 module.exports = { acquireProfileLock, createProfileRuntime };

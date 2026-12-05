@@ -21,7 +21,30 @@ fi
 
 "$NODE_BIN" engine/backend.js &
 ENGINE_PID=$!
-trap 'kill $ENGINE_PID 2>/dev/null || true' EXIT
+engine_is_running() {
+  kill -0 "$ENGINE_PID" >/dev/null 2>&1 || return 1
+  local state
+  state="$(ps -o stat= -p "$ENGINE_PID" 2>/dev/null | tr -d '[:space:]' || true)"
+  [[ -z "$state" || "$state" != Z* ]]
+}
+
+cleanup() {
+  trap - EXIT INT TERM HUP
+  if engine_is_running; then
+    kill -TERM "$ENGINE_PID" >/dev/null 2>&1 || true
+    for _ in $(seq 1 100); do
+      engine_is_running || break
+      sleep 0.1
+    done
+    if engine_is_running; then
+      kill -KILL "$ENGINE_PID" >/dev/null 2>&1 || true
+    fi
+  fi
+  wait "$ENGINE_PID" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 # Attendre réellement le moteur au lieu de supposer qu'il sera prêt en 600 ms.
 for _ in $(seq 1 100); do
