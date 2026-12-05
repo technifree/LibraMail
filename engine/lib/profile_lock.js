@@ -183,7 +183,7 @@ function readProcessStartIdentity(pid) {
       '-NonInteractive',
       '-Command',
       `$ErrorActionPreference='Stop'; $p=Get-Process -Id ${Number(pid)} -ErrorAction Stop; [Console]::Write($p.StartTime.ToUniversalTime().Ticks)`,
-    ], 2500, process.env, 'windows-process-start');
+    ], 10000, process.env, 'windows-process-start');
     return value && /^\d+$/.test(value) ? `windows:${value}` : null;
   }
 
