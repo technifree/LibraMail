@@ -45,7 +45,7 @@ const { createProfileRuntime } = require('./lib/profile_runtime');
 const { prepareRestore } = require('./lib/restore_preflight');
 
 const PORT = 47800;
-const APP_VERSION = '0.7.1';
+const APP_VERSION = '0.7.2';
 const ROOT = path.resolve(__dirname, '..');
 
 // LibraMail 0.4.8 — séparation programme / données utilisateur.

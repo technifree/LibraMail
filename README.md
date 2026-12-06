@@ -1,6 +1,6 @@
 # LibraMail
 
-[![Version](https://img.shields.io/badge/version-0.7.1-4f8bd8)](https://github.com/technifree/LibraMail/releases)
+[![Version](https://img.shields.io/badge/version-0.7.2-4f8bd8)](https://github.com/technifree/LibraMail/releases)
 [![Verification](https://github.com/technifree/LibraMail/actions/workflows/verify.yml/badge.svg)](https://github.com/technifree/LibraMail/actions/workflows/verify.yml)
 [![Builds](https://github.com/technifree/LibraMail/actions/workflows/build.yml/badge.svg)](https://github.com/technifree/LibraMail/actions/workflows/build.yml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -14,14 +14,14 @@ accounts without requiring Node.js to be installed on the target computer.
 ![LibraMail main window](docs/screenshots/libramail-main.png)
 
 <!-- LIBRAMAIL:RELEASE-EN:START -->
-## Latest version — 0.7.1 (2026-11-30)
+## Latest version — 0.7.2 (2026-12-06)
 
-- Isolate system keyring entries by data profile, verify existing keys before migration and preserve legacy secrets; never automatically regenerate a key when encrypted data already exists.
-- Respect trusted senders and reduce false positives: Bayesian classification requires at least 20 examples in each class before automatically classifying messages.
-- Improve foreground handling for native file dialogs on Linux and Windows.
-- Before upgrading, close all LibraMail instances and retain a verified encrypted backup and the previous profile. Do not start an older version on a migrated profile without an appropriate rollback procedure.
+- Automatic recovery of orphaned profile locks after an unexpected shutdown or reboot, when their previous owner can be conclusively identified as inactive.
+- Identify lock owners using machine, boot session and process identities.
+- Improved shutdown of connections, databases and engine resources.
+- Fix startup failures caused by residual locks from earlier versions.
 
-[Full release notes](https://github.com/technifree/LibraMail/releases/tag/v0.7.1) · [CHANGELOG](CHANGELOG.md)
+[Full release notes](https://github.com/technifree/LibraMail/releases/tag/v0.7.2) · [CHANGELOG](CHANGELOG.md)
 <!-- LIBRAMAIL:RELEASE-EN:END -->
 
 ## Highlights
@@ -140,14 +140,14 @@ sans exiger l'installation de Node.js sur l'ordinateur cible.
 ![Fenêtre principale de LibraMail](docs/screenshots/libramail-main.png)
 
 <!-- LIBRAMAIL:RELEASE-FR:START -->
-## Dernière version — 0.7.1 (2026-11-30)
+## Dernière version — 0.7.2 (2026-12-06)
 
-- Cloisonnement du trousseau système par profil de données, avec migration vérifiée des clés existantes et conservation des anciens secrets ; aucune régénération automatique d'une clé lorsque des données chiffrées existent.
-- Respect des expéditeurs autorisés et limitation des faux positifs : le filtre bayésien attend au moins 20 exemples de chaque catégorie avant de classifier automatiquement.
-- Amélioration du premier plan des sélecteurs natifs sous Linux et Windows.
-- Avant mise à jour, fermer toutes les instances de LibraMail et conserver une sauvegarde chiffrée vérifiée ainsi que le profil précédent. Ne pas relancer une ancienne version sur un profil migré sans procédure de retour arrière adaptée.
+- Récupération automatique des verrous de profil orphelins après un arrêt brutal ou un redémarrage, lorsque leur ancien propriétaire peut être identifié comme inactif.
+- Identification du propriétaire du verrou par la machine, la session de démarrage et le processus.
+- Amélioration de la fermeture des connexions, des bases de données et des ressources du moteur.
+- Correction des blocages au démarrage liés aux verrous résiduels des versions précédentes.
 
-[Notes de version complètes](https://github.com/technifree/LibraMail/releases/tag/v0.7.1) · [CHANGELOG](CHANGELOG.md)
+[Notes de version complètes](https://github.com/technifree/LibraMail/releases/tag/v0.7.2) · [CHANGELOG](CHANGELOG.md)
 <!-- LIBRAMAIL:RELEASE-FR:END -->
 
 ## Fonctions principales
@@ -245,4 +245,4 @@ Le mode d'emploi détaillé se trouve dans
 
 LibraMail est distribué sous [licence MIT](LICENSE).
 
-_Last documentation update / Dernière mise à jour : 2026-11-30._
+_Last documentation update / Dernière mise à jour : 2026-12-06._
