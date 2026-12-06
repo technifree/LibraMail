@@ -324,7 +324,7 @@ Installed-Size: ${INSTALLED_SIZE}
 Depends: libwebkit2gtk-4.1-0, libstdc++6, libgcc-s1, xdg-utils
 Recommends: zenity | yad | kdialog
 Homepage: https://github.com/technifree/LibraMail
-Description: client de messagerie et planning local
+Description: Client de messagerie et planning local
  LibraMail est un client de messagerie de bureau avec gestion IMAP/POP3/SMTP,
  dossiers locaux, sauvegarde, restauration et planning. Le paquet embarque son
  propre runtime Node.js.
