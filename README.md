@@ -17,9 +17,9 @@ accounts without requiring Node.js to be installed on the target computer.
 ## Latest version — 0.7.3 (2026-12-20)
 
 - Updated the embedded runtime to Node.js 22.24.0 LTS, including the December 2026 security fixes.
+- Reconnecting the same Google account reuses its existing connection: identification relies on the primary calendar returned by Google, not the display name or entered account hint.
 - Production npm dependency audit: no reported vulnerabilities.
 - Updated OpenSSL to version 3.5.10 through the Node.js runtime.
-- Preserved SQLite compatibility and Node.js ABI 127.
 
 [Full release notes](https://github.com/technifree/LibraMail/releases/tag/v0.7.3) · [CHANGELOG](CHANGELOG.md)
 <!-- LIBRAMAIL:RELEASE-EN:END -->
@@ -143,9 +143,9 @@ sans exiger l'installation de Node.js sur l'ordinateur cible.
 ## Dernière version — 0.7.3 (2026-12-20)
 
 - Mise à jour du runtime embarqué vers Node.js 22.24.0 LTS, intégrant les correctifs de sécurité publiés en décembre 2026.
+- Reconnexion du même compte Google sans création d’une connexion supplémentaire : identification par le calendrier principal renvoyé par Google, et non par le nom affiché ou le compte saisi.
 - Audit npm des dépendances de production : aucune vulnérabilité signalée.
 - Mise à jour d'OpenSSL vers la version 3.5.10 via le runtime Node.js.
-- Compatibilité SQLite et ABI Node.js 127 préservée.
 
 [Notes de version complètes](https://github.com/technifree/LibraMail/releases/tag/v0.7.3) · [CHANGELOG](CHANGELOG.md)
 <!-- LIBRAMAIL:RELEASE-FR:END -->

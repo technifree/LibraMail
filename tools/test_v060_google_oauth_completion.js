@@ -32,9 +32,9 @@ async function testTokenEndpointTimeout() {
 
 function testBackendCompletionContract() {
   const backend = fs.readFileSync(path.join(__dirname, '../engine/backend.js'), 'utf8');
-  const savePos = backend.indexOf('connection = db.saveCalendarConnection({');
+  const savePos = backend.indexOf('reconciled = db.reconcileGoogleCalendarOAuth({');
   const pendingPos = backend.indexOf('syncPending: true');
-  const startSyncPos = backend.indexOf('startInitialGoogleCalendarSync(connection.id, loginHint)');
+  const startSyncPos = backend.indexOf('startInitialGoogleCalendarSync(connection.id, { credentialKey, preserveMissing: true })');
   assert(savePos >= 0 && pendingPos > savePos && startSyncPos > pendingPos,
     'la connexion doit être persistée avant la synchronisation initiale en arrière-plan');
   assert(backend.includes('function startInitialGoogleCalendarSync('));

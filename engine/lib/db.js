@@ -2865,6 +2865,127 @@ function saveCalendarConnection(input = {}, id = null) {
   return getCalendarConnection(result.lastInsertRowid);
 }
 
+// Reconnect only an identity established by Google CalendarList, never by
+// login_hint, display name or a shared secondary calendar. The oldest local
+// connection is canonical; a new credential key is already staged in the vault.
+function reconcileGoogleCalendarOAuth(input, listing, { assertIdle = () => {} } = {}) {
+  const rows = listing?.items;
+  if (!Array.isArray(rows) || rows.some(row => !row || typeof row.remoteId !== 'string'
+      || !row.remoteId || row.remoteId !== row.remoteId.trim() || row.remoteId.length > 2000
+      || /[\x00-\x1f\x7f]/.test(row.remoteId)) || new Set(rows.map(row => row.remoteId)).size !== rows.length) {
+    throw new Error('Liste Google Calendar incomplète ou invalide');
+  }
+  const readable = rows.filter(row => !row.deleted && row.readable !== false
+    && ['reader', 'writerWithoutPrivateAccess', 'writer', 'owner'].includes(row.accessRole));
+  const primaries = rows.filter(row => !row.deleted && row.primary);
+  const primary = primaries[0];
+  if (primaries.length !== 1 || primary.accessRole !== 'owner' || !readable.includes(primary)
+      || !/^[^\s@]+@[^\s@]+$/.test(primary.remoteId)) {
+    throw new Error('Identité du compte Google non vérifiable : calendrier principal absent ou ambigu');
+  }
+  if (input?.provider !== 'google' || !input.credentialKey || input.id
+      || !input.oauthClientId || input.credentialKey.startsWith('mock-google:')) {
+    throw new Error('Nouvelle autorisation Google invalide');
+  }
+  const remoteIds = new Set(readable.map(row => row.remoteId));
+  const identity = { ...input, email: primary.remoteId, displayName: primary.name || primary.remoteId, enabled: true };
+  // FULL is intentional: don't retire the old keyring entries after a WAL
+  // commit that has not been made durable against power loss.
+  const previousSynchronous = db.pragma('synchronous', { simple: true });
+  db.pragma('synchronous = FULL');
+  try {
+    return db.transaction(() => {
+      const matches = listCalendarConnections().filter(connection => {
+        if (connection.provider !== 'google' || connection.credentialKey.startsWith('mock-google:')
+            || connection.oauthClientId === 'mock://libraMail-google-calendar') return false;
+        const existingPrimary = listCalendarRemoteCalendars({ connectionId: connection.id }).filter(row => row.primary);
+        return existingPrimary.length === 1 && existingPrimary[0].remoteId === primary.remoteId
+          && existingPrimary[0].accessRole === 'owner';
+      }).sort((a, b) => a.id - b.id);
+      for (const match of matches) assertIdle(match.id);
+      // A missing/unreadable old calendar may contain local data. Do not
+      // silently cascade-delete it on reconnect with narrower access.
+      for (const match of matches) {
+        const calendars = listCalendarRemoteCalendars({ connectionId: match.id });
+        if (calendars.some(calendar => !remoteIds.has(calendar.remoteId))) {
+          throw new Error('Reconnexion Google : un agenda existant est absent ou inaccessible ; aucune fusion effectuée');
+        }
+      }
+      const canonical = matches[0];
+      const connection = saveCalendarConnection(identity, canonical?.id || null);
+      const obsoleteCredentials = matches.map(row => ({ id: row.id, credentialKey: row.credentialKey }));
+      for (const duplicate of matches.slice(1)) {
+        for (const source of listCalendarRemoteCalendars({ connectionId: duplicate.id })) {
+          const target = getCalendarRemoteCalendarByRemoteId(connection.id, source.remoteId);
+          if (!target) {
+            // Preserve row and event IDs (including attachment paths).
+            db.prepare('UPDATE calendar_remote_calendars SET connection_id=? WHERE id=?').run(connection.id, source.id);
+            continue;
+          }
+          // Local attachment files are stored under the event ID. Refuse an
+          // ambiguous merge rather than deleting/moving files in a SQL tx.
+          const events = db.prepare('SELECT * FROM calendar_events WHERE remote_calendar_id=? ORDER BY id').all(source.id);
+          for (const event of events) {
+            if (!event.remote_event_id) throw new Error('Fusion Google : rendez-vous sans identifiant distant ; aucune fusion effectuée');
+            const existing = db.prepare('SELECT * FROM calendar_events WHERE remote_calendar_id=? AND remote_event_id=?')
+              .get(target.id, event.remote_event_id);
+            if (!existing) {
+              db.prepare('UPDATE calendar_events SET remote_calendar_id=? WHERE id=?').run(target.id, event.id);
+              continue;
+            }
+            // Both are cached copies of the same provider event. Preserve any
+            // local category/account/import metadata; conflicting data is not
+            // arbitrarily discarded. Google does not accept local attachments.
+            const localFields = ['account_id', 'category_id', 'import_key', 'subscription_id'];
+            const merged = localFields.map(key => {
+              const a = existing[key], b = event[key];
+              if (a != null && a !== '' && b != null && b !== '' && a !== b) {
+                throw new Error('Fusion Google : métadonnées locales en conflit ; aucune fusion effectuée');
+              }
+              return a != null && a !== '' ? a : b;
+            });
+            if (db.prepare('SELECT 1 FROM calendar_event_attachments WHERE event_id=? LIMIT 1').get(event.id)) {
+              throw new Error('Fusion Google : pièce jointe locale à préserver ; aucune fusion effectuée');
+            }
+            const newest = Number(event.remote_updated_at) > Number(existing.remote_updated_at) ? event : existing;
+            db.prepare('DELETE FROM calendar_events WHERE id=?').run(event.id);
+            db.prepare(`UPDATE calendar_events SET title=?,start_at=?,end_at=?,all_day=?,location=?,notes=?,
+              remote_etag=?,remote_updated_at=?,account_id=?,category_id=?,import_key=?,subscription_id=?,updated_at=? WHERE id=?`)
+              .run(newest.title, newest.start_at, newest.end_at, newest.all_day, newest.location, newest.notes,
+                newest.remote_etag, newest.remote_updated_at, ...merged, Date.now(), existing.id);
+          }
+          if (!target.localColorOverride && source.localColorOverride) {
+            setCalendarRemoteCalendarColor(target.id, source.color, 'google');
+          }
+          // Keep the effective selection if a duplicate was selected. Do not
+          // call setCalendarRemoteCalendarSelected (it can delete the cache).
+          if (source.selected && !target.selected) {
+            db.prepare('UPDATE calendar_remote_calendars SET selected=1 WHERE id=?').run(target.id);
+          }
+          removeCalendarRemoteCalendar(source.id);
+        }
+        removeCalendarConnection(duplicate.id);
+      }
+      // Discover with the newly verified list before starting network sync.
+      // Preserve local overrides and existing IDs; don't delete missing rows.
+      syncCalendarRemoteCalendars(connection.id, readable, { preserveMissing: true });
+      for (const calendar of listCalendarRemoteCalendars({ connectionId: connection.id })) {
+        // Tokens from a different OAuth client / cache can't be reused.
+        updateCalendarRemoteCalendarSync(calendar.id, { syncToken: '', lastStatus: 'resync', lastError: '' });
+        // Force authoritative refresh of every cached event. Until a new ETag
+        // is obtained, existing conditional-write guards refuse remote writes.
+        db.prepare('UPDATE calendar_events SET remote_etag=NULL,remote_updated_at=0 WHERE remote_calendar_id=?').run(calendar.id);
+      }
+      const saved = updateCalendarConnectionSync(connection.id, { lastStatus: 'syncing', lastError: '' });
+      return { connection: saved, obsoleteCredentials, mergedConnections: Math.max(0, matches.length - 1) };
+    })();
+  } finally {
+    // Never report a post-commit pragma failure as a failed transaction; the
+    // caller must not delete the new credential after a successful commit.
+    try { db.pragma(`synchronous = ${previousSynchronous}`); } catch {}
+  }
+}
+
 function updateCalendarConnectionSync(id, patch = {}) {
   const current = getCalendarConnection(id);
   if (!current) throw new Error('Connexion calendrier introuvable');
@@ -3589,6 +3710,7 @@ module.exports = {
   listCalendarConnections,
   getCalendarConnection,
   saveCalendarConnection,
+  reconcileGoogleCalendarOAuth,
   updateCalendarConnectionSync,
   removeCalendarConnection,
   listCalendarRemoteCalendars,

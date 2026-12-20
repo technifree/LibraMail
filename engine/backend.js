@@ -705,10 +705,10 @@ function runGoogleCalendarWrite(remoteCalendarId, task) {
   if (!calendar || db.getCalendarConnection(calendar.connectionId)?.provider !== 'google') throw new Error('Calendrier Google introuvable');
   return runGoogleCalendarOperation(calendar.connectionId, task);
 }
-async function syncGoogleCalendarConnection(connectionId) {
-  return runGoogleCalendarOperation(connectionId, assertActive => syncGoogleCalendarConnectionUnlocked(connectionId, assertActive));
+async function syncGoogleCalendarConnection(connectionId, options = {}) {
+  return runGoogleCalendarOperation(connectionId, assertActive => syncGoogleCalendarConnectionUnlocked(connectionId, assertActive, options));
 }
-async function syncGoogleCalendarConnectionUnlocked(connectionId, assertActive) {
+async function syncGoogleCalendarConnectionUnlocked(connectionId, assertActive, options = {}) {
   const connection = db.getCalendarConnection(connectionId);
   if (!connection) throw new Error('Connexion calendrier introuvable');
   if (connection.provider !== 'google') throw new Error('Cette connexion calendrier n’est pas Google');
@@ -733,7 +733,7 @@ async function syncGoogleCalendarConnectionUnlocked(connectionId, assertActive) 
     }),
   });
   try {
-    const result = await engine.syncConnection(connection.id);
+    const result = await engine.syncConnection(connection.id, options);
     if (result.removed) cleanupOrphanCalendarAttachmentFiles();
     const durationMs = Date.now() - startedAt;
     broadcast('calendar.changed', {
@@ -780,32 +780,16 @@ async function syncGoogleCalendarConnectionUnlocked(connectionId, assertActive) 
   }
 }
 
-function updateGoogleCalendarConnectionIdentity(connectionId, loginHint = '') {
-  let connection = db.getCalendarConnection(connectionId);
-  if (!connection) return null;
-  const calendars = db.listCalendarRemoteCalendars({ connectionId: connection.id });
-  const primary = calendars.find(item => item.primary) || null;
-  if (!primary) return connection;
-  connection = db.saveCalendarConnection({
-    ...connection,
-    email: String(primary.remoteId || '').includes('@')
-      ? String(primary.remoteId)
-      : String(loginHint || '').trim(),
-    displayName: String(primary.name || '').trim()
-      || String(loginHint || '').trim()
-      || 'Google Calendar',
-  }, connection.id);
-  return connection;
-}
-
-function startInitialGoogleCalendarSync(connectionId, loginHint = '') {
+function startInitialGoogleCalendarSync(connectionId, { credentialKey = '', preserveMissing = false } = {}) {
   const generation = googleCalendarGeneration;
   setImmediate(async () => {
     try {
       assertGoogleCalendarRuntime(generation);
-      await syncGoogleCalendarConnection(connectionId);
+      if (credentialKey && db.getCalendarConnection(connectionId)?.credentialKey !== credentialKey) return;
+      await syncGoogleCalendarConnection(connectionId, { preserveMissing });
       assertGoogleCalendarRuntime(generation);
-      const connection = updateGoogleCalendarConnectionIdentity(connectionId, loginHint);
+      const connection = db.getCalendarConnection(connectionId);
+      if (credentialKey && connection?.credentialKey !== credentialKey) return;
       broadcast('calendar.google.changed', {
         action: 'initial-sync-complete',
         connectionId,
@@ -813,9 +797,9 @@ function startInitialGoogleCalendarSync(connectionId, loginHint = '') {
         error: connection?.lastError || '',
       });
     } catch (error) {
-      // Do not touch a closed or restored database from a delayed callback.
       try { assertGoogleCalendarRuntime(generation); } catch { return; }
       const current = db.getCalendarConnection(connectionId);
+      if (credentialKey && current?.credentialKey !== credentialKey) return;
       broadcast('calendar.google.changed', {
         action: 'initial-sync-error',
         connectionId,
@@ -857,36 +841,53 @@ async function completeGoogleCalendarOAuth({
     throw new Error('Google n’a pas fourni de refresh token. Relancez la connexion et accordez l’accès demandé.');
   }
 
+  // Establish identity from a successful authenticated CalendarList request,
+  // not from the untrusted optional account hint or from an old token.
+  const client = calendarGoogle.createGoogleCalendarClient({
+    getAccessToken: async () => tokens.accessToken,
+  });
+  const listing = await client.listCalendars();
+  if (typeof isActive === 'function' && !isActive()) throw new Error('Connexion Google interrompue');
+  assertGoogleCalendarRuntime(generation);
+
   const credentialKey = `google:${crypto.randomUUID()}`;
-  let connection = null;
-  credentialStore.writeCalendarOAuthRefreshToken(credentialKey, tokens.refreshToken);
-  if (String(clientSecret || '').trim()) {
-    try {
-      credentialStore.writeCalendarOAuthClientSecret(credentialKey, clientSecret);
-    } catch (error) {
-      credentialStore.removeCalendarOAuthRefreshToken(credentialKey);
-      throw error;
-    }
-  }
+  const removeSecrets = key => {
+    try { credentialStore.removeCalendarOAuthRefreshToken(key); }
+    catch { console.warn('[LibraMail] Nettoyage du jeton Google incomplet.'); }
+    try { credentialStore.removeCalendarOAuthClientSecret(key); }
+    catch { console.warn('[LibraMail] Nettoyage du secret Google incomplet.'); }
+  };
+  let reconciled;
   try {
-    connection = db.saveCalendarConnection({
+    credentialStore.writeCalendarOAuthRefreshToken(credentialKey, tokens.refreshToken);
+    if (credentialStore.readCalendarOAuthRefreshToken(credentialKey) !== String(tokens.refreshToken).trim()) {
+      throw new Error('Vérification du nouveau jeton Google impossible');
+    }
+    if (String(clientSecret || '').trim()) {
+      credentialStore.writeCalendarOAuthClientSecret(credentialKey, clientSecret);
+      if (credentialStore.readCalendarOAuthClientSecret(credentialKey) !== String(clientSecret).trim()) {
+        throw new Error('Vérification du nouveau secret Google impossible');
+      }
+    }
+    // No await from here until the commit and cache invalidation. An active
+    // sync/write on any matching connection aborts the whole replacement.
+    reconciled = db.reconcileGoogleCalendarOAuth({
       provider: 'google',
       credentialKey,
       oauthClientId: String(clientId || '').trim(),
-      email: String(loginHint || '').trim(),
-      displayName: String(loginHint || '').trim() || 'Google Calendar',
-      enabled: true,
-    });
+    }, listing, { assertIdle: assertGoogleCalendarIdle });
   } catch (error) {
-    credentialStore.removeCalendarOAuthRefreshToken(credentialKey);
-    try { credentialStore.removeCalendarOAuthClientSecret(credentialKey); } catch {}
+    removeSecrets(credentialKey);
     throw error;
   }
 
-  // À partir d'ici la connexion est durable : le refresh token est dans le
-  // coffre système et la connexion est en SQLite. Le flux OAuth peut donc se
-  // terminer immédiatement. La première synchro Calendar s'effectue ensuite
-  // en arrière-plan et ne peut plus bloquer l'interface sur "autorisation".
+  const { connection, obsoleteCredentials, mergedConnections } = reconciled;
+  // The new vault entry and database commit are durable. Only now retire
+  // stale in-memory tokens and old local secrets. Never revoke remotely.
+  for (const old of obsoleteCredentials) {
+    clearGoogleCalendarTokenCache(old.id);
+    removeSecrets(old.credentialKey);
+  }
   cacheGoogleCalendarAccessToken(connection.id, tokens.accessToken, tokens.expiresIn);
   const result = {
     connection,
@@ -894,15 +895,16 @@ async function completeGoogleCalendarOAuth({
     sync: null,
     syncPending: true,
     syncError: '',
+    mergedConnections,
+    reconnected: obsoleteCredentials.length > 0,
   };
-
   broadcast('calendar.google.changed', {
     action: 'connected',
     connectionId: connection.id,
     status: 'syncing',
     error: '',
   });
-  startInitialGoogleCalendarSync(connection.id, loginHint);
+  startInitialGoogleCalendarSync(connection.id, { credentialKey, preserveMissing: true });
   return result;
 }
 
@@ -4254,6 +4256,7 @@ const methods = {
     const results = [];
     for (const connection of rows) {
       assertGoogleCalendarRuntime(generation);
+      if (db.getCalendarConnection(connection.id)?.credentialKey !== connection.credentialKey) continue;
       try {
         results.push({
           id: connection.id,

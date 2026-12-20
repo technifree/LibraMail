@@ -1395,9 +1395,13 @@
       const status = String(connection.lastStatus || '');
       const error = status === 'error';
       const partial = status === 'partial';
-      const meta = error || partial
-        ? (connection.lastError || t('planner.lastSync', { date: formatLastSync(connection.lastSyncAt) }))
-        : t('planner.lastSync', { date: formatLastSync(connection.lastSyncAt) });
+      const expired = /\binvalid_grant\b/.test(String(connection.lastError || ''));
+      const syncing = status === 'syncing';
+      const meta = expired ? t('planner.googleAuthorizationExpired')
+        : syncing ? t('planner.googleConnectedSyncing')
+        : error || partial
+          ? (connection.lastError || t('planner.lastSync', { date: formatLastSync(connection.lastSyncAt) }))
+          : t('planner.lastSync', { date: formatLastSync(connection.lastSyncAt) });
       const calendarRows = calendars.length ? calendars.map(calendar => {
         const color = /^#[0-9a-fA-F]{6}$/.test(String(calendar.color || '')) ? calendar.color : '#4F8BD6';
         const badges = [
@@ -1420,7 +1424,7 @@
           <div class="planner-google-connection-main">
             <div class="planner-google-connection-title"><i class="fa-brands fa-google"></i><strong>${esc(googleConnectionLabel(connection))}</strong></div>
             ${connection.email && connection.email !== connection.displayName ? `<small>${esc(connection.email)}</small>` : ''}
-            <span class="planner-google-connection-meta"><i class="fa-solid ${error ? 'fa-circle-exclamation error' : partial ? 'fa-triangle-exclamation partial' : 'fa-circle-check ok'}"></i><span title="${esc(meta)}">${esc(meta)}</span></span>
+            <span class="planner-google-connection-meta"><i class="fa-solid ${error ? 'fa-circle-exclamation error' : partial ? 'fa-triangle-exclamation partial' : syncing ? 'fa-rotate' : 'fa-circle-check ok'}"></i><span title="${esc(meta)}">${esc(meta)}</span></span>
           </div>
           <div class="planner-google-connection-actions">
             <button class="iconbtn" type="button" data-google-sync="${Number(connection.id)}" title="${esc(t('planner.googleSync'))}"><i class="fa-solid fa-rotate"></i></button>
@@ -1538,7 +1542,11 @@
         syncError
           ? t('planner.googleConnectedWithError', { error: syncError })
           : syncPending
-            ? t('planner.googleConnectedSyncing')
+            ? (flow.result?.reconnected
+              ? (Number(flow.result?.mergedConnections) > 0
+                ? t('planner.googleReconnectedMerged', { count: Number(flow.result.mergedConnections) })
+                : t('planner.googleReconnectedSyncing'))
+              : t('planner.googleConnectedSyncing'))
             : t('planner.googleConnected'),
         syncError ? 'error' : (syncPending ? 'info' : 'success'),
       );
@@ -1722,7 +1730,7 @@
         return sum;
       }, { created: 0, updated: 0, removed: 0 });
       const message = failed
-        ? t('planner.googleSyncPartial', { count: failed })
+        ? t('planner.googleSyncConnectionsPartial', { count: failed })
         : t('planner.googleSynced', totals);
       googleStatus(message, failed ? 'info' : 'success');
     } catch (error) {
@@ -2472,9 +2480,10 @@
       }
     } else if (event === 'calendar.google.sync.done') {
       if (document.getElementById('planner-subscriptions-modal')?.classList.contains('open')) {
-        googleStatus(t('planner.googleSyncDiagnosticDone', {
+        const failed = Number(data.failedCalendars) || 0;
+        googleStatus(failed ? t('planner.googleSyncPartial', { count: failed }) : t('planner.googleSyncDiagnosticDone', {
           duration: `${((Number(data.durationMs) || 0) / 1000).toFixed(1)} s`,
-        }), 'success');
+        }), failed ? 'info' : 'success');
       }
     } else if (event === 'calendar.google.sync.error') {
       if (document.getElementById('planner-subscriptions-modal')?.classList.contains('open')) {

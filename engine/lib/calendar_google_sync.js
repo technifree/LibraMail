@@ -144,7 +144,7 @@ function createGoogleCalendarSyncEngine({ db, client, now = () => Date.now(), on
     };
   }
 
-  async function syncConnection(connectionId) {
+  async function syncConnection(connectionId, { preserveMissing = false } = {}) {
     const connection = db.getCalendarConnection(connectionId);
     if (!connection) throw new Error('Connexion calendrier introuvable');
     if (connection.provider !== 'google') throw new Error('Cette connexion calendrier n’est pas Google');
@@ -155,7 +155,7 @@ function createGoogleCalendarSyncEngine({ db, client, now = () => Date.now(), on
     const discoveryStartedAt = Math.max(0, Number(now()) || Date.now());
     progress({ phase: 'discovery-start', elapsedMs: 0 });
     try {
-      discovered = await discover(connection.id);
+      discovered = await discover(connection.id, { preserveMissing });
     } catch (error) {
       assertActive();
       db.updateCalendarConnectionSync(connection.id, {
