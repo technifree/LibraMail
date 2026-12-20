@@ -15,7 +15,7 @@ param(
     [switch]$WithoutImapsync,
     [switch]$Offline,
     [switch]$KeepWork,
-    [string]$NodeVersion = '22.23.1'
+    [string]$NodeVersion = '22.24.0'
 )
 
 Set-StrictMode -Version Latest

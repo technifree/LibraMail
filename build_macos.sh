@@ -19,11 +19,11 @@ case "$ARCH" in
   *) echo "[macOS] Architecture inconnue : $ARCH" >&2; exit 1;;
 esac
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '[macOS] Version invalide.' >&2; exit 1; }
-NODE_VERSION=22.23.1
+NODE_VERSION=22.24.0
 NODE_ARCHIVE="node-v${NODE_VERSION}-darwin-${NODE_ARCH}.tar.gz"
 case "$ARCH" in
-  x86_64) NODE_SHA=b8da981b8a0b1241b70249204916da76c63573ddf5814dbd2d1e41069105cb81;;
-  arm64) NODE_SHA=ef28d8fab2c0e4314522d4bb1b7173270aa3937e93b92cb7de79c112ac1fa953;;
+  x86_64) NODE_SHA=c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741;;
+  arm64) NODE_SHA=3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b;;
 esac
 
 WORK="$ROOT/.build-macos-work"

@@ -18,15 +18,15 @@ const securityCheck = read('security_check.sh');
 const backend = read('engine/backend.js');
 const lock = JSON.parse(read('engine/package-lock.json'));
 
-assert(linux.includes('LIBRAMAIL_NODE_VERSION:-22.23.1'));
-assert(linux.includes('Valeur par défaut : 22.23.1'));
+assert(linux.includes('LIBRAMAIL_NODE_VERSION:-22.24.0'));
+assert(linux.includes('Valeur par défaut : 22.24.0'));
 assert(!linux.includes('LIBRAMAIL_NODE_VERSION:-24.18.0'));
 
-assert(windows.includes("[string]$NodeVersion = '22.23.1'"));
+assert(windows.includes("[string]$NodeVersion = '22.24.0'"));
 assert(!windows.includes("[string]$NodeVersion = '24.18.0'"));
 
 for (const workflow of [buildWorkflow, releaseWorkflow]) {
-  assert(workflow.includes('node-version: "22.23.1"'));
+  assert(workflow.includes('node-version: "22.24.0"'));
   assert(workflow.includes('npm ci --omit=dev --no-audit --no-fund'));
   assert(workflow.includes('run: npm test'));
 }

@@ -15,7 +15,7 @@
     "mailparser": "3.15.0",
     "node-pop3": "^0.15.0",
     "nodemailer": "10.6.1",
-    "ws": "^8.18.0"
+    "ws": "8.23.0"
   },
   "overrides": {
     "deepmerge-ts": "8.0.0"

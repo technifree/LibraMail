@@ -26,7 +26,7 @@ EMBED_RESOURCES=0
 KEEP_WORK=0
 OFFLINE=0
 WITH_IMAPSYNC=1
-NODE_VERSION="${LIBRAMAIL_NODE_VERSION:-22.23.1}"
+NODE_VERSION="${LIBRAMAIL_NODE_VERSION:-22.24.0}"
 
 usage() {
   cat <<'USAGE'
@@ -42,7 +42,7 @@ Options :
   --without-imapsync      Construit explicitement sans moteur de migration IMAP.
                           Par défaut, le build exige et embarque imapsync.
   --node-version VERSION  Version officielle de Node.js à embarquer.
-                          Valeur par défaut : 22.23.1
+                          Valeur par défaut : 22.24.0
   --offline               Interdit tout téléchargement. Les fichiers Node.js
                           doivent déjà être présents dans le cache du projet.
   --keep-work             Conserve le dossier .build-linux-work pour diagnostic.
