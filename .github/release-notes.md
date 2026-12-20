@@ -15,6 +15,7 @@
 
 - Reconnexion du même compte Google sans création d’une connexion supplémentaire : identification par le calendrier principal renvoyé par Google, et non par le nom affiché ou le compte saisi.
 - Regroupement transactionnel des connexions et rendez-vous réellement identiques, conservation des identifiants canoniques, des couleurs et des rendez-vous distincts en cache ; aucun effacement sur les serveurs Google. En cas d’identité non vérifiable ou de conflit de données, la fusion n’est pas effectuée.
+- La reconnexion sans nouveau doublon est validée en conditions réelles. Certaines anciennes connexions en double peuvent nécessiter une déconnexion manuelle.
 - Messages explicites lors d’une autorisation expirée et d’une synchronisation partielle ; aide actualisée pour le mode personnel Google.
 
 ### Validation
@@ -50,6 +51,7 @@ Les paquets publics ne contiennent aucun compte, mot de passe ou message.
 
 - Reconnecting the same Google account reuses its existing connection: identification relies on the primary calendar returned by Google, not the display name or entered account hint.
 - Transactional merging of genuinely identical connections and cached events, preserving canonical local IDs, colors and distinct cached events; no deletions on Google servers. Unverified identities or conflicting data are not merged.
+- Reconnection without creating new duplicates has been validated in real-world use. Some legacy duplicate connections may require manual disconnection.
 - Clearer messages for expired authorization and partial synchronization; updated help for Google personal mode.
 
 ### Validation
