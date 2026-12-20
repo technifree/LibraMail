@@ -1,33 +1,24 @@
-# LibraMail 0.7.2 — 2026-12-06
+# LibraMail 0.7.3 — 2026-12-20
 
 ## Français
 
-### Fiabilité et démarrage
+### Sécurité et maintenance
 
-- Récupération automatique des verrous de profil orphelins après un arrêt brutal ou un redémarrage, lorsque leur ancien propriétaire peut être identifié comme inactif.
-- Correction des blocages au démarrage liés aux verrous résiduels des versions précédentes.
-- Prise en compte des profils locaux stockés sur un système de fichiers eCryptfs.
-- Renforcement de l'identification des processus sous Windows.
+- Mise à jour du runtime embarqué vers Node.js 22.24.0 LTS, intégrant les correctifs de sécurité publiés en décembre 2026.
+- Mise à jour d'OpenSSL vers la version 3.5.10 via le runtime Node.js.
+- Mise à jour de ws vers la version 8.23.0, corrigeant une vulnérabilité de déni de service par épuisement de la mémoire.
+- Mise à jour de semver vers la version 7.8.6, corrigeant une vulnérabilité de déni de service par expression régulière.
+- Harmonisation des runtimes Linux, Windows et macOS ainsi que des workflows GitHub Actions.
+- Actualisation des empreintes SHA-256 des runtimes macOS Intel et Apple Silicon.
 
-### Sécurité
+### Validation
 
-- Identification du propriétaire du verrou par la machine, la session de démarrage et le processus.
-- Protection contre la réutilisation des PID et les tentatives concurrentes de récupération.
-- Maintien du refus de récupération automatique lorsque l'origine du verrou ou la nature du stockage ne peut pas être établie avec suffisamment de certitude.
-
-### Arrêt de l'application
-
-- Amélioration de la fermeture des connexions, des bases de données et des ressources du moteur.
-- Libération explicite du verrou du profil lors de l'arrêt.
-- Amélioration des mécanismes de fermeture des lanceurs Linux, Debian et macOS.
-- Arrêt contrôlé du moteur en cas d'exception non interceptée.
-
-### Vérification
-
-- 122 fichiers de tests automatisés réussis sous Linux sur la branche de développement.
-- 11 contrôles d'intégration réussis, incluant les arrêts SIGTERM, RPC et SIGKILL ainsi que la récupération effective du profil.
-- Qualification du paquet Debian sur Linux Mint avec eCryptfs encore à confirmer.
-- macOS reste expérimental.
+- Audit npm des dépendances de production : aucune vulnérabilité signalée.
+- Compatibilité SQLite et ABI Node.js 127 préservée.
+- 122 tests automatisés réussis sous Linux et CI Linux/Windows validée.
+- 11 contrôles d'intégration du moteur réussis sous Linux.
+- Aucune nouvelle fonctionnalité ni modification volontaire du format des données utilisateur.
+- Les versions macOS conservent leur statut expérimental.
 
 ### Téléchargements
 
@@ -40,32 +31,23 @@ Les paquets publics ne contiennent aucun compte, mot de passe ou message.
 
 ## English
 
-### Reliability and startup
+### Security and maintenance
 
-- Automatic recovery of orphaned profile locks after an unexpected shutdown or reboot, when their previous owner can be conclusively identified as inactive.
-- Fix startup failures caused by residual locks from earlier versions.
-- Support local profiles stored on eCryptfs filesystems.
-- Improved process identification on Windows.
+- Updated the embedded runtime to Node.js 22.24.0 LTS, including the December 2026 security fixes.
+- Updated OpenSSL to version 3.5.10 through the Node.js runtime.
+- Updated ws to version 8.23.0, addressing a memory exhaustion denial-of-service vulnerability.
+- Updated semver to version 7.8.6, addressing a regular expression denial-of-service vulnerability.
+- Aligned Linux, Windows and macOS runtimes and GitHub Actions workflows.
+- Updated SHA-256 checksums for Intel and Apple Silicon macOS runtimes.
 
-### Security
+### Validation
 
-- Identify lock owners using machine, boot session and process identities.
-- Protection against PID reuse and concurrent recovery attempts.
-- Automatic recovery remains blocked when lock ownership or storage locality cannot be established with sufficient certainty.
-
-### Application shutdown
-
-- Improved shutdown of connections, databases and engine resources.
-- Explicit profile lock release during shutdown.
-- Improved shutdown handling in Linux, Debian and macOS launchers.
-- Controlled engine termination following an uncaught exception.
-
-### Verification
-
-- 122 automated test files passed on Linux on the development branch.
-- 11 successful integration checks covering SIGTERM, RPC shutdown, SIGKILL and actual profile recovery.
-- Debian package qualification on Linux Mint with eCryptfs remains outstanding.
-- macOS remains experimental.
+- Production npm dependency audit: no reported vulnerabilities.
+- Preserved SQLite compatibility and Node.js ABI 127.
+- All 122 automated tests passed on Linux, with successful Linux and Windows CI.
+- All 11 engine integration checks passed on Linux.
+- No new features or intentional changes to user data formats.
+- macOS builds retain their experimental status.
 
 ### Downloads
 

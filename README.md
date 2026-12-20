@@ -1,6 +1,6 @@
 # LibraMail
 
-[![Version](https://img.shields.io/badge/version-0.7.2-4f8bd8)](https://github.com/technifree/LibraMail/releases)
+[![Version](https://img.shields.io/badge/version-0.7.3-4f8bd8)](https://github.com/technifree/LibraMail/releases)
 [![Verification](https://github.com/technifree/LibraMail/actions/workflows/verify.yml/badge.svg)](https://github.com/technifree/LibraMail/actions/workflows/verify.yml)
 [![Builds](https://github.com/technifree/LibraMail/actions/workflows/build.yml/badge.svg)](https://github.com/technifree/LibraMail/actions/workflows/build.yml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -14,14 +14,14 @@ accounts without requiring Node.js to be installed on the target computer.
 ![LibraMail main window](docs/screenshots/libramail-main.png)
 
 <!-- LIBRAMAIL:RELEASE-EN:START -->
-## Latest version — 0.7.2 (2026-12-06)
+## Latest version — 0.7.3 (2026-12-20)
 
-- Automatic recovery of orphaned profile locks after an unexpected shutdown or reboot, when their previous owner can be conclusively identified as inactive.
-- Identify lock owners using machine, boot session and process identities.
-- Improved shutdown of connections, databases and engine resources.
-- Fix startup failures caused by residual locks from earlier versions.
+- Updated the embedded runtime to Node.js 22.24.0 LTS, including the December 2026 security fixes.
+- Production npm dependency audit: no reported vulnerabilities.
+- Updated OpenSSL to version 3.5.10 through the Node.js runtime.
+- Preserved SQLite compatibility and Node.js ABI 127.
 
-[Full release notes](https://github.com/technifree/LibraMail/releases/tag/v0.7.2) · [CHANGELOG](CHANGELOG.md)
+[Full release notes](https://github.com/technifree/LibraMail/releases/tag/v0.7.3) · [CHANGELOG](CHANGELOG.md)
 <!-- LIBRAMAIL:RELEASE-EN:END -->
 
 ## Highlights
@@ -140,14 +140,14 @@ sans exiger l'installation de Node.js sur l'ordinateur cible.
 ![Fenêtre principale de LibraMail](docs/screenshots/libramail-main.png)
 
 <!-- LIBRAMAIL:RELEASE-FR:START -->
-## Dernière version — 0.7.2 (2026-12-06)
+## Dernière version — 0.7.3 (2026-12-20)
 
-- Récupération automatique des verrous de profil orphelins après un arrêt brutal ou un redémarrage, lorsque leur ancien propriétaire peut être identifié comme inactif.
-- Identification du propriétaire du verrou par la machine, la session de démarrage et le processus.
-- Amélioration de la fermeture des connexions, des bases de données et des ressources du moteur.
-- Correction des blocages au démarrage liés aux verrous résiduels des versions précédentes.
+- Mise à jour du runtime embarqué vers Node.js 22.24.0 LTS, intégrant les correctifs de sécurité publiés en décembre 2026.
+- Audit npm des dépendances de production : aucune vulnérabilité signalée.
+- Mise à jour d'OpenSSL vers la version 3.5.10 via le runtime Node.js.
+- Compatibilité SQLite et ABI Node.js 127 préservée.
 
-[Notes de version complètes](https://github.com/technifree/LibraMail/releases/tag/v0.7.2) · [CHANGELOG](CHANGELOG.md)
+[Notes de version complètes](https://github.com/technifree/LibraMail/releases/tag/v0.7.3) · [CHANGELOG](CHANGELOG.md)
 <!-- LIBRAMAIL:RELEASE-FR:END -->
 
 ## Fonctions principales
@@ -245,4 +245,4 @@ Le mode d'emploi détaillé se trouve dans
 
 LibraMail est distribué sous [licence MIT](LICENSE).
 
-_Last documentation update / Dernière mise à jour : 2026-12-06._
+_Last documentation update / Dernière mise à jour : 2026-12-20._
